@@ -131,14 +131,11 @@ struct PhotoViewer: View {
 
     private func deleteRecord() {
         let targetId = item.id
-        let fileName = item.fileName
 
         if let all = try? modelContext.fetch(FetchDescriptor<Confirmation>()),
            let record = all.first(where: { $0.id == targetId }) {
-            modelContext.delete(record)
-            try? modelContext.save()
+            ConfirmationActions.delete(record, context: modelContext)
         }
-        PhotoStore.delete(fileName)
         Haptics.impact(.medium)
         dismiss()
     }

@@ -4,6 +4,7 @@ import SwiftData
 /// 记录页：今日日期与进度、今日清单进度卡片、今日记录列表、右下角「随手拍」玻璃按钮（长按选模式）
 struct RecordView: View {
     @Environment(AppRouter.self) private var router
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
     @Query(sort: \Checklist.sortOrder) private var checklists: [Checklist]
     @Query(sort: \ChecklistItem.sortOrder) private var allItems: [ChecklistItem]
@@ -11,6 +12,9 @@ struct RecordView: View {
     @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
     @State private var captureMode: RecordCaptureMode?
     @State private var viewingItem: PhotoViewerItem?
+    @State private var openRecordId: UUID?
+    @State private var renameTargetId: UUID?
+    @State private var renameText = ""
 
     private var accent: Color { Color(hex: accentHex) }
 
@@ -46,7 +50,27 @@ struct RecordView: View {
             .fullScreenCover(item: $viewingItem) { item in
                 PhotoViewer(item: item)
             }
+            .alert("重命名记录", isPresented: renamePresented) {
+                TextField("记录名称", text: $renameText)
+                Button("取消", role: .cancel) {
+                    renameTargetId = nil
+                }
+                Button("保存") {
+                    commitRename()
+                }
+            }
         }
+    }
+
+    private var renamePresented: Binding<Bool> {
+        Binding(
+            get: { renameTargetId != nil },
+            set: { isPresented in
+                if !isPresented {
+                    renameTargetId = nil
+                }
+            }
+        )
     }
 
     // MARK: - 顶部日期与进度
@@ -151,35 +175,63 @@ struct RecordView: View {
     }
 
     private func recordRow(_ record: Confirmation) -> some View {
-        Button {
-            viewingItem = PhotoViewerItem(from: record)
-        } label: {
-            HStack(spacing: 14) {
-                PhotoThumbnail(fileName: record.photoFileName, size: 58, cornerRadius: 14)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(record.title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(Fmt.time.string(from: record.capturedAt))
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
+        SwipeActionRow(
+            rowId: record.id,
+            openID: $openRecordId,
+            actions: [
+                SwipeAction(title: "重命名", systemImage: "pencil", tint: accent) {
+                    renameText = record.title
+                    renameTargetId = record.id
+                },
+                SwipeAction(title: "删除", systemImage: "trash", tint: .red) {
+                    Haptics.impact(.medium)
+                    ConfirmationActions.delete(record, context: modelContext)
                 }
+            ]
+        ) {
+            Button {
+                if openRecordId == record.id {
+                    openRecordId = nil
+                    return
+                }
+                viewingItem = PhotoViewerItem(from: record)
+            } label: {
+                HStack(spacing: 14) {
+                    PhotoThumbnail(fileName: record.photoFileName, size: 58, cornerRadius: 14)
 
-                Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(record.title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(Fmt.time.string(from: record.capturedAt))
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
 
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(12)
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .cardBackground(cornerRadius: 18)
             }
-            .padding(12)
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .cardBackground(cornerRadius: 18)
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(record.title)，\(Fmt.time.string(from: record.capturedAt))")
+            .accessibilityHint("轻点全屏查看照片；左滑可重命名或删除")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(record.title)，\(Fmt.time.string(from: record.capturedAt))")
-        .accessibilityHint("轻点全屏查看照片")
+    }
+
+    private func commitRename() {
+        defer { renameTargetId = nil }
+        guard let id = renameTargetId else { return }
+        let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let record = allConfirmations.first(where: { $0.id == id }) else { return }
+        ConfirmationActions.rename(record, to: trimmed, context: modelContext)
+        Haptics.impact(.light)
     }
 
     private var emptyCard: some View {
@@ -216,7 +268,6 @@ struct RecordView: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.tint(accent).interactive(), in: Circle())
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
         .contextMenu {
             Button {
                 captureMode = .free

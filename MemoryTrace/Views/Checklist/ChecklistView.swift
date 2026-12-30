@@ -4,7 +4,8 @@ import UIKit
 
 /// 清单页：顶部清单选择器（末尾带「＋」新建）、内容整页左右滑动切换清单、逐项拍照确认。
 /// 右下角按钮跟随当前清单状态：未全部确认 → 清单强调色（默认黄）相机，一口气连续拍完整套清单；
-/// 全部确认 → 绿色「全部完成」，点击在原界面上放一轮烟花并弹出完成摘要。
+/// 全部确认且尚未点完成 → 绿色「全部完成」，点击在原界面上放一轮烟花后按钮消失（不弹摘要）；
+/// 已完成的事项左滑可重置回「未拍照」。
 struct ChecklistView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.modelContext) private var modelContext
@@ -18,7 +19,8 @@ struct ChecklistView: View {
 
     @State private var selectedId: UUID?
     @State private var captureRequest: ChecklistCaptureRequest?
-    @State private var summaryInfo: CompletionSummaryInfo?
+    @State private var openItemId: UUID?
+    @State private var rowSwipeActive = false
     @State private var showAddSheet = false
     @State private var addingChecklist = false
     @State private var showFireworks = false
@@ -90,14 +92,15 @@ struct ChecklistView: View {
                     self.selectedId = checklists.first?.id
                 }
             }
+            .onChange(of: effectiveSelectedId) { _, _ in
+                openItemId = nil
+                rowSwipeActive = false
+            }
             .onDisappear {
                 fireworksTask?.cancel()
             }
             .fullScreenCover(item: $captureRequest) { request in
                 ChecklistCaptureFlow(checklistId: request.checklistId, startItemId: request.itemId)
-            }
-            .sheet(item: $summaryInfo) { info in
-                CompletionSummaryView(info: info)
             }
             .sheet(isPresented: $showAddSheet, onDismiss: {
                 guard addingChecklist else { return }
@@ -183,6 +186,8 @@ struct ChecklistView: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
+        // 行内左滑时临时关掉整页左右滑动，避免手势互相抢
+        .scrollDisabled(rowSwipeActive)
     }
 
     private func checklistPage(_ checklist: Checklist) -> some View {
@@ -251,8 +256,37 @@ struct ChecklistView: View {
 
     private func itemRow(_ item: ChecklistItem, checklist: Checklist) -> some View {
         let record = Queries.todayConfirmation(for: item, in: allConfirmations)
+        return Group {
+            if record != nil {
+                // 已完成事项：左滑露出「重置」，继续大幅左滑松手直接重置回未拍照
+                SwipeActionRow(
+                    rowId: item.id,
+                    openID: $openItemId,
+                    actions: [
+                        SwipeAction(title: "重置", systemImage: "arrow.uturn.backward", tint: .orange) {
+                            Haptics.impact(.medium)
+                            ConfirmationActions.resetTodayConfirmation(for: item, context: modelContext)
+                        }
+                    ],
+                    onDraggingChange: { active in
+                        rowSwipeActive = active
+                    }
+                ) {
+                    itemRowButton(item, checklist: checklist, record: record)
+                }
+            } else {
+                itemRowButton(item, checklist: checklist, record: nil)
+            }
+        }
+    }
+
+    private func itemRowButton(_ item: ChecklistItem, checklist: Checklist, record: Confirmation?) -> some View {
         let statusText = record == nil ? "未确认" : "已确认"
         return Button {
+            if openItemId == item.id {
+                openItemId = nil
+                return
+            }
             Haptics.impact(.light)
             captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
         } label: {
@@ -295,7 +329,7 @@ struct ChecklistView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(item.name)，\(statusText)")
-        .accessibilityHint(record == nil ? "轻点拍照确认" : "轻点重新拍照确认")
+        .accessibilityHint(record == nil ? "轻点拍照确认" : "轻点重新拍照确认；左滑可重置为未拍照")
     }
 
     @ViewBuilder
@@ -313,7 +347,7 @@ struct ChecklistView: View {
         }
     }
 
-    // MARK: - 右下角按钮：未完成 → 连续拍照；已完成 → 全部完成
+    // MARK: - 右下角按钮：未完成 → 连续拍照；已拍完未点完成 → 全部完成；点完消失
 
     @ViewBuilder
     private var bottomAction: some View {
@@ -323,7 +357,10 @@ struct ChecklistView: View {
             let total = items.count
             if total > 0 {
                 if done == total {
-                    completeButton(checklist)
+                    // 当天已经点过「全部完成」就不再显示按钮
+                    if Queries.completion(for: checklist.id, on: Date(), in: completions) == nil {
+                        completeButton(checklist)
+                    }
                 } else {
                     captureFAB(checklist)
                 }
@@ -367,7 +404,7 @@ struct ChecklistView: View {
         .padding(.trailing, 20)
         .padding(.bottom, 16)
         .accessibilityLabel("全部完成，完成\(checklist.name)")
-        .accessibilityHint("在原界面上放一轮烟花并弹出完成摘要")
+        .accessibilityHint("在原界面上放一轮烟花")
         .transition(.scale.combined(with: .opacity))
     }
 
@@ -389,28 +426,9 @@ struct ChecklistView: View {
         }
         Haptics.success()
 
-        let entries: [CompletionSummaryInfo.Entry] = items.map { item in
-            let record = Queries.todayConfirmation(for: item, in: allConfirmations)
-            return CompletionSummaryInfo.Entry(
-                id: item.id,
-                name: item.name,
-                emoji: displayEmoji(item.emoji, name: item.name, fallback: "📌"),
-                photoFileName: record?.photoFileName,
-                completedAt: record?.capturedAt
-            )
-        }
-        let info = CompletionSummaryInfo(
-            checklistId: checklist.id,
-            checklistName: checklist.name,
-            checklistEmoji: checklist.emoji,
-            checklistColorHex: checklist.colorHex,
-            completedAt: now,
-            entries: entries
-        )
-
+        // 只放一轮烟花，不再弹出完成摘要；烟花结束后按钮已随完成记录消失
         fireworksTask?.cancel()
         if UIAccessibility.isReduceMotionEnabled {
-            summaryInfo = info
             return
         }
         fireworksKey = UUID()
@@ -421,7 +439,6 @@ struct ChecklistView: View {
             try? await Task.sleep(nanoseconds: 1_950_000_000)
             guard !Task.isCancelled else { return }
             showFireworks = false
-            summaryInfo = info
         }
     }
 
