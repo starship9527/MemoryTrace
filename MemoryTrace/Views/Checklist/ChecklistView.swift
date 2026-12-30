@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 import UIKit
 
-/// 清单页：顶部清单选择器（末尾带「＋」新建）、内容整页左右滑动切换清单、逐项拍照确认。
+/// 清单页：顶部胶囊点击选择清单（末尾带「＋」新建），整页上下滚动，逐项拍照确认。
 /// 右下角按钮跟随当前清单状态：未全部确认 → 清单强调色（默认黄）相机，一口气连续拍完整套清单；
 /// 全部确认且尚未点完成 → 绿色「全部完成」，点击在原界面上放一轮烟花后按钮消失（不弹摘要）；
 /// 已完成的事项左滑可重置回「未拍照」。
@@ -19,8 +19,8 @@ struct ChecklistView: View {
 
     @State private var selectedId: UUID?
     @State private var captureRequest: ChecklistCaptureRequest?
+    @State private var viewingItem: PhotoViewerItem?
     @State private var openItemId: UUID?
-    @State private var rowSwipeActive = false
     @State private var showAddSheet = false
     @State private var addingChecklist = false
     @State private var showFireworks = false
@@ -42,17 +42,6 @@ struct ChecklistView: View {
         return checklists.first { $0.id == id }
     }
 
-    private var selectionBinding: Binding<UUID?> {
-        Binding(
-            get: { effectiveSelectedId },
-            set: { newValue in
-                if let newValue {
-                    selectedId = newValue
-                }
-            }
-        )
-    }
-
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
@@ -67,7 +56,9 @@ struct ChecklistView: View {
                             .padding(.horizontal, 20)
                             .padding(.top, 12)
                         selectorRow
-                        pager
+                        if let checklist = currentChecklist {
+                            checklistPage(checklist)
+                        }
                     }
 
                     bottomAction
@@ -94,13 +85,15 @@ struct ChecklistView: View {
             }
             .onChange(of: effectiveSelectedId) { _, _ in
                 openItemId = nil
-                rowSwipeActive = false
             }
             .onDisappear {
                 fireworksTask?.cancel()
             }
             .fullScreenCover(item: $captureRequest) { request in
                 ChecklistCaptureFlow(checklistId: request.checklistId, startItemId: request.itemId)
+            }
+            .fullScreenCover(item: $viewingItem) { item in
+                PhotoViewer(item: item)
             }
             .sheet(isPresented: $showAddSheet, onDismiss: {
                 guard addingChecklist else { return }
@@ -190,39 +183,19 @@ struct ChecklistView: View {
         }
     }
 
-    // MARK: - 分页内容
-
-    private var pager: some View {
-        TabView(selection: selectionBinding) {
-            ForEach(checklists) { checklist in
-                checklistPage(checklist)
-                    .tag(Optional(checklist.id))
-            }
-        }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-        // 行内左滑时临时关掉整页左右滑动，避免手势互相抢
-        .scrollDisabled(rowSwipeActive)
-    }
+    // MARK: - 清单内容
 
     private func checklistPage(_ checklist: Checklist) -> some View {
-        VStack(spacing: 12) {
-            progressHeader(checklist)
-                .padding(.horizontal, 20)
-                .padding(.top, 4)
-
-            // 事项放进独立上下滚动区：事项再多也不会占满整页，底部始终留出空白方便左右滑动切清单
-            ScrollView(.vertical, showsIndicators: false) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                progressHeader(checklist)
                 itemList(checklist)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 2)
             }
-            .scrollIndicators(.hidden)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-            Color.clear
-                .frame(height: 150)
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+            .padding(.bottom, 130)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .scrollIndicators(.hidden)
     }
 
     // MARK: - 进度
@@ -281,7 +254,7 @@ struct ChecklistView: View {
     private func itemRow(_ item: ChecklistItem, checklist: Checklist) -> some View {
         let record = Queries.todayConfirmation(for: item, in: allConfirmations)
         return Group {
-            if record != nil {
+            if let record {
                 // 已完成事项：两段式左滑 —— 第一下滑出「重置」，再向左滑一下触发重置
                 SwipeActionRow(
                     rowId: item.id,
@@ -292,18 +265,22 @@ struct ChecklistView: View {
                             ConfirmationActions.resetTodayConfirmation(for: item, context: modelContext)
                         }
                     ],
-                    onDraggingChange: { active in
-                        rowSwipeActive = active
-                    },
-                    onTap: { _ in
-                        Haptics.impact(.light)
-                        captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
+                    onTap: { location in
+                        if isThumbnailTap(location) {
+                            // 点缩略图：全屏查看照片
+                            Haptics.impact(.light)
+                            viewingItem = PhotoViewerItem(from: record)
+                        } else {
+                            // 点文字 / 空白：重新拍照确认
+                            Haptics.impact(.light)
+                            captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
+                        }
                     }
                 ) {
                     itemRowContent(item, record: record)
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("\(item.name)，已确认")
-                        .accessibilityHint("轻点重新拍照确认；左滑可重置为未拍照")
+                        .accessibilityHint("轻点缩略图查看大图，点其他区域重新拍照确认；左滑可重置为未拍照")
                         .accessibilityAddTraits(.isButton)
                 }
             } else {
@@ -318,6 +295,11 @@ struct ChecklistView: View {
                 .accessibilityHint("轻点拍照确认")
             }
         }
+    }
+
+    /// 判断轻点位置是否落在左侧缩略图上（行内坐标：左内边距 12 + 缩略图 56×56）
+    private func isThumbnailTap(_ location: CGPoint) -> Bool {
+        location.x >= 6 && location.x <= 76 && location.y >= 6 && location.y <= 84
     }
 
     /// 事项行内容（纯展示，点击与滑动统一交给外层处理，避免滑动时误触发点击）
@@ -363,7 +345,8 @@ struct ChecklistView: View {
     @ViewBuilder
     private func thumbnail(for item: ChecklistItem, record: Confirmation?) -> some View {
         if let record {
-            PhotoThumbnail(fileName: record.photoFileName, size: 56, cornerRadius: 14)
+            // 带右上角放大示意小图标，提示可点看大图
+            RecordPhotoThumbnail(fileName: record.photoFileName, size: 56, cornerRadius: 14)
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

@@ -27,7 +27,7 @@ enum RecordCaptureMode: String, Identifiable, CaseIterable {
 /// 记录页拍照流程：
 /// - 自由记录：拍完直接存为「随手拍」并回到记录页，不弹任何窗；
 /// - 事项记录：拍完进入现有确认页（选预设事项或手动命名）。
-/// 在取景画面上左右滑动可切换两种模式，模式名显示在画面中间（闪光灯左侧）。
+/// 画面中间的模式胶囊可轻点切换两种模式。
 struct RecordCaptureFlow: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -69,8 +69,6 @@ struct RecordCaptureFlow: View {
             case .authorized:
                 CameraPreview(session: camera.session)
                     .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .gesture(swipeGesture)
                 controls
             case .denied:
                 CameraDeniedView()
@@ -94,21 +92,6 @@ struct RecordCaptureFlow: View {
         .onDisappear {
             camera.stop()
         }
-    }
-
-    /// 取景画面上左右滑动切换模式：左滑 → 事项记录，右滑 → 自由记录
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 30)
-            .onEnded { value in
-                guard abs(value.translation.width) > abs(value.translation.height) * 1.2,
-                      abs(value.translation.width) > 50 else { return }
-                let target: RecordCaptureMode = value.translation.width < 0 ? .item : .free
-                guard target != mode else { return }
-                Haptics.impact(.light)
-                withAnimation(.snappy) {
-                    mode = target
-                }
-            }
     }
 
     /// 顶层控件：每个玻璃按钮各自独立成圆，不再放进同一个 GlassEffectContainer（避免融合成水滴形）
@@ -142,29 +125,45 @@ struct RecordCaptureFlow: View {
                 }
             }
 
-            modeLabel
+            modeSwitchButton
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
     }
 
-    /// 画面中间（闪光灯按钮左侧）显示当前模式
-    private var modeLabel: some View {
-        VStack(spacing: 2) {
-            Text(mode.title)
-                .font(.headline.weight(.semibold))
+    /// 画面中间（闪光灯按钮左侧）显示当前模式，轻点切换
+    private var modeSwitchButton: some View {
+        Button {
+            Haptics.impact(.light)
+            withAnimation(.snappy) {
+                mode = mode == .free ? .item : .free
+            }
+        } label: {
+            VStack(spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(mode.title)
+                        .font(.headline.weight(.semibold))
+                        .contentTransition(.opacity)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .opacity(0.8)
+                }
                 .foregroundStyle(.white)
-                .contentTransition(.opacity)
-            Text(mode.hint)
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.75))
+                Text(mode.hint)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .contentTransition(.opacity)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(.black.opacity(0.32), in: Capsule())
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(.black.opacity(0.32), in: Capsule())
+        .buttonStyle(.plain)
         .animation(.snappy, value: mode)
-        .allowsHitTesting(false)
         .accessibilityLabel("当前模式：\(mode.title)")
+        .accessibilityHint("轻点切换为\(mode == .free ? "事项记录" : "自由记录")")
+        .accessibilityAddTraits(.isButton)
     }
 
     private var shutterButton: some View {

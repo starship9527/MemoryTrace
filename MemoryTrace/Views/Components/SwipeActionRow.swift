@@ -27,6 +27,7 @@ struct SwipeActionRow<Content: View>: View {
     @State private var dragActive = false
     @State private var movedBeyondTap = false
     @State private var startedOpen = false
+    @State private var triggerTask: Task<Void, Never>?
 
     private let actionWidth: CGFloat = 80
     /// 第一段滑过按钮宽度后的阻尼上限（额外最多只能拉出这么多）
@@ -119,11 +120,21 @@ struct SwipeActionRow<Content: View>: View {
             || value.predictedEndTranslation.width <= -(secondStageTrigger * 2)
 
         if shouldTrigger {
-            withAnimation(.snappy) {
+            // 先让整行以较缓的节奏回弹收起，稍后再真正执行删除 / 重置，
+            // 避免一松手整行立刻消失的突兀感
+            let action = actions.last?.action
+            openID = nil
+            withAnimation(.easeInOut(duration: 0.42)) {
                 offset = 0
             }
-            openID = nil
-            actions.last?.action()
+            triggerTask?.cancel()
+            triggerTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    action?()
+                }
+            }
             return
         }
 
@@ -173,7 +184,8 @@ struct SwipeActionRow<Content: View>: View {
             }
         }
         .onDisappear {
-            // 行被移除（删除 / 重置 / 切换清单）时兜底复位拖动标记
+            // 行被移除（删除 / 重置 / 切换清单）时兜底复位拖动标记并取消未执行的触发
+            triggerTask?.cancel()
             onDraggingChange?(false)
         }
     }
