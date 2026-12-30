@@ -402,7 +402,8 @@ private struct RowPanObserver: UIViewRepresentable {
             if hasPresentedController(from: rowView) { return false }
             let point = pan.location(in: rowView)
             guard rowView.bounds.contains(point) else { return false }
-            let windowPoint = pan.location(in: rowView.window)
+            guard let window = rowView.window else { return false }
+            let windowPoint = pan.location(in: window)
             guard isRowHitVisible(rowView, windowPoint: windowPoint) else { return false }
 
             let velocity = pan.velocity(in: host)
@@ -411,11 +412,43 @@ private struct RowPanObserver: UIViewRepresentable {
             let horizontalTranslation = abs(translation.x) > abs(translation.y) * 1.35
             let movingEnough = abs(velocity.x) > 12 || abs(translation.x) > 8
             let allowed = (horizontalVelocity || horizontalTranslation) && movingEnough
-            if allowed {
-                // 横向手势确认后立刻锁住所在滚动视图的拖动，避免左滑时页面跟着上下滚动
-                lockScroll(from: rowView)
+            guard allowed else { return false }
+            // 触点落在底栏（标签栏）上时不接管：底栏浮在内容之上，行的 frame 可能延伸到底栏下方，
+            // 在底栏上横向拖动图标时不能带动下方记录项的左滑
+            if isPointOnTabBar(windowPoint, in: window) { return false }
+            // 横向手势确认后立刻锁住所在滚动视图的拖动，避免左滑时页面跟着上下滚动
+            lockScroll(from: rowView)
+            return true
+        }
+
+        /// 判断触点是否落在底栏区域：优先看命中视图链，其次检查窗口中标签栏容器的实际显示区域
+        private func isPointOnTabBar(_ windowPoint: CGPoint, in window: UIWindow) -> Bool {
+            var hit: UIView? = window.hitTest(windowPoint, with: nil)
+            while let view = hit, view !== window {
+                if isTabBarContainer(view, in: window) { return true }
+                hit = view.superview
             }
-            return allowed
+            var stack: [UIView] = window.subviews
+            while let view = stack.popLast() {
+                if isTabBarContainer(view, in: window) {
+                    let frame = view.convert(view.bounds, to: window)
+                    if frame.contains(windowPoint) { return true }
+                }
+                stack.append(contentsOf: view.subviews)
+            }
+            return false
+        }
+
+        /// 标签栏容器：系统 UITabBar，或类名含 TabBar 且只占据窗口底部一条的容器视图
+        /// （排除占满全屏的 TabView 包装视图，避免把普通内容区误判成底栏）
+        private func isTabBarContainer(_ view: UIView, in window: UIWindow) -> Bool {
+            if view is UITabBar { return true }
+            let name = String(describing: type(of: view)).lowercased()
+            guard name.contains("tabbar") || name.contains("tab_bar") else { return false }
+            let frame = view.convert(view.bounds, to: window)
+            guard frame.height > 0, frame.height < window.bounds.height * 0.45 else { return false }
+            guard frame.width > window.bounds.width * 0.3 else { return false }
+            return frame.minY > window.bounds.height * 0.35
         }
 
         private func hasPresentedController(from view: UIView) -> Bool {
