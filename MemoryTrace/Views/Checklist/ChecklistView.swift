@@ -263,7 +263,7 @@ struct ChecklistView: View {
                     rowId: item.id,
                     openID: $openItemId,
                     actions: [
-                        SwipeAction(title: "重置", systemImage: "arrow.uturn.backward", tint: .yellow) {
+                        SwipeAction(title: "重置", systemImage: "arrow.uturn.backward", tint: .red) {
                             Haptics.impact(.medium)
                             ConfirmationActions.resetTodayConfirmation(for: item, context: modelContext)
                         }

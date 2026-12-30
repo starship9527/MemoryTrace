@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 左滑操作项：第一段左滑露出按钮后点击触发；展开状态下再向左滑一下，触发最右侧（数组最后一个）操作
 struct SwipeAction {
@@ -9,10 +10,11 @@ struct SwipeAction {
 }
 
 /// 列表行的左滑操作组件（ScrollView 内使用），两段式：
-/// - 第一段：向左滑露出操作按钮，带较强阻尼（越滑越沉），松手只吸附到展开状态，不会在这一次滑动里触发操作；
+/// - 第一段：向左滑露出整块灰色底层，带阻力与回弹；松手只吸附到展开状态，不会在这一次滑动里触发操作；
 /// - 第二段：按钮已经展开时，再向左滑一下（超过阈值松手）触发最右侧操作（删除 / 重置）；向右滑则收起；
-/// - 点击与拖动分开：轻点用 SpatialTapGesture，滑动用最小距离 14 的 DragGesture，互不抢占，
-///   行内容不会吞掉已滑出按钮的点击；纵向滚动交给 ScrollView，不拦截。
+/// - 横向手势由 UIKit 手势识别器处理，只有明显的横向拖动才会接管，纵向拖动完全交给外层 ScrollView，
+///   因此白色卡片区域也能正常上下滚动；
+/// - 点击与拖动分开：滑动时不会误触发行内容点击；展开时轻点行内容只负责收起。
 /// 同一时间只允许一行展开（通过 openID 绑定协调）。
 struct SwipeActionRow<Content: View>: View {
     let rowId: UUID
@@ -22,124 +24,45 @@ struct SwipeActionRow<Content: View>: View {
 
     @State private var offset: CGFloat = 0
     @State private var rowHeight: CGFloat = 0
-    @State private var dragActive = false
+    @State private var isDragging = false
     @State private var startedOpen = false
-    @State private var pendingTrigger = false
+    @State private var crossedOpen = false
+    @State private var crossedTrigger = false
+    @State private var triggerTask: Task<Void, Never>?
 
     private let actionWidth: CGFloat = 80
-    /// 第一段滑过按钮宽度后的阻尼上限（额外最多只能拉出这么多）
-    private let firstStageExtra: CGFloat = 44
-    /// 第二段滑动的触发阈值（位移，向左为负方向）
-    private let secondStageTrigger: CGFloat = 45
+    /// 第二段拖动超过这个距离（松手）就触发最右侧操作
+    private let triggerDistance: CGFloat = 46
     private let cornerRadius: CGFloat = 18
+    /// 松手吸附用的弹簧，参考系统回弹手感
+    private let snapAnimation: Animation = .spring(response: 0.42, dampingFraction: 0.82)
+    private let settleAnimation: Animation = .spring(response: 0.52, dampingFraction: 0.88)
 
     private var totalActionsWidth: CGFloat { actionWidth * CGFloat(actions.count) }
 
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 14)
-            .onChanged { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-
-                if !dragActive {
-                    // 只有明显横向移动才接管；纵向移动直接放行给 ScrollView
-                    guard abs(dx) > abs(dy) * 1.15 else { return }
-                    dragActive = true
-                    startedOpen = (openID == rowId)
-                    if openID != rowId {
-                        openID = rowId
-                    }
-                }
-
-                if startedOpen {
-                    // 第二段：按钮已展开
-                    if dx < 0 {
-                        // 继续向左：加阻尼，越滑越沉，视觉上最多再多移出 30pt
-                        let damped = max(dx * 0.4, -30)
-                        offset = -totalActionsWidth + damped
-                    } else {
-                        offset = min(0, -totalActionsWidth + dx)
-                    }
-                } else {
-                    // 第一段：只负责把按钮拉出来
-                    if dx < -totalActionsWidth {
-                        let extra = max(dx + totalActionsWidth, -firstStageExtra / 0.18)
-                        offset = -totalActionsWidth + extra * 0.18
-                    } else {
-                        offset = max(-totalActionsWidth, min(0, dx))
-                    }
-                }
-            }
-            .onEnded { value in
-                guard dragActive else { return }
-                dragActive = false
-                if startedOpen {
-                    finishSecondStage(value: value)
-                } else {
-                    finishFirstStage(value: value)
-                }
-            }
-    }
-
-    private var tap: some Gesture {
-        SpatialTapGesture()
-            .onEnded { _ in
-                handleTap()
-            }
-    }
-
-    /// 第一段结束：只决定展开还是收起，绝不触发操作
-    private func finishFirstStage(value: DragGesture.Value) {
-        let shouldOpen = offset < -(totalActionsWidth * 0.3)
-            || value.predictedEndTranslation.width < -(totalActionsWidth * 0.5)
-        withAnimation(.easeOut(duration: 0.26)) {
-            offset = shouldOpen ? -totalActionsWidth : 0
-        }
-        openID = shouldOpen ? rowId : nil
-    }
-
-    /// 第二段结束：继续向左滑过阈值触发最右侧操作；向右滑过一半收起；否则保持展开
-    private func finishSecondStage(value: DragGesture.Value) {
-        let dx = value.translation.width
-        let shouldTrigger = dx <= -secondStageTrigger
-            || value.predictedEndTranslation.width <= -(secondStageTrigger * 2)
-
-        if shouldTrigger {
-            guard !pendingTrigger else { return }
-            pendingTrigger = true
-            // 先以较缓的节奏回弹收起，稍后再真正删除 / 重置，避免一松手立刻消失
-            let action = actions.last?.action
-            openID = nil
-            withAnimation(.easeInOut(duration: 0.45)) {
-                offset = 0
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                withAnimation(.easeInOut(duration: 0.32)) {
-                    action?()
-                }
-                pendingTrigger = false
-            }
-            return
-        }
-
-        let shouldClose = offset > -(totalActionsWidth * 0.5)
-        withAnimation(.easeOut(duration: 0.26)) {
-            offset = shouldClose ? 0 : -totalActionsWidth
-        }
-        openID = shouldClose ? nil : rowId
-    }
-
-    /// 有行处于展开状态时，轻点只负责收起；未展开时轻点交给行内容自身的点击手势处理
-    private func handleTap() {
-        guard openID != nil else { return }
-        withAnimation(.easeOut(duration: 0.22)) {
-            offset = 0
-        }
-        openID = nil
+    private var liftProgress: CGFloat {
+        guard totalActionsWidth > 0 else { return 0 }
+        return min(1, abs(offset) / totalActionsWidth)
     }
 
     var body: some View {
-        ZStack(alignment: .trailing) {
+        ZStack(alignment: .topTrailing) {
+            // 下层：整块圆角灰色卡片铺满整行，像被上层卡片盖住；操作区固定在右侧，滑开多少露出多少
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color(.systemGray4))
+                .frame(maxWidth: .infinity)
+                .frame(height: max(rowHeight, 1))
+
+            HStack(spacing: 0) {
+                ForEach(actions.indices, id: \.self) { index in
+                    actionButton(actions[index])
+                }
+            }
+            .frame(width: totalActionsWidth)
+            .frame(height: max(rowHeight, 1))
+            .allowsHitTesting(offset <= -(totalActionsWidth - 1) && !isDragging)
+
+            // 上层：行内容卡片随手势平移，并带一点点抬升阴影强化层叠感
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -148,69 +71,383 @@ struct SwipeActionRow<Content: View>: View {
                     rowHeight = newHeight
                 }
                 .offset(x: offset)
+                .shadow(
+                    color: .black.opacity(0.16 * Double(liftProgress)),
+                    radius: 10 * liftProgress,
+                    x: 0,
+                    y: 3 * liftProgress
+                )
                 .contentShape(Rectangle())
-                .simultaneousGesture(drag)
-                .simultaneousGesture(tap)
-
-            // 已滑出的按钮层放在最上层，裁切到实际露出的宽度：
-            // 既不会盖住行内容，也不会被行内容的点击 / 拖动吞掉
-            if offset < -1 {
-                actionButtons
-                    .frame(width: totalActionsWidth, height: max(rowHeight, 1))
-                    .frame(width: max(-offset, 1), height: max(rowHeight, 1), alignment: .trailing)
-                    .clipShape(
-                        UnevenRoundedRectangle(
-                            topLeadingRadius: 0,
-                            bottomLeadingRadius: 0,
-                            bottomTrailingRadius: cornerRadius,
-                            topTrailingRadius: cornerRadius
-                        )
-                    )
-                    .contentShape(Rectangle())
-                    .allowsHitTesting(offset <= -(totalActionsWidth - 1))
-                    .zIndex(1)
-            }
+                .simultaneousGesture(
+                    TapGesture()
+                        .onEnded {
+                            // 有行展开时，轻点只负责收起
+                            guard openID != nil else { return }
+                            closeRow()
+                        }
+                )
         }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .background(
+            RowPanObserver(
+                onBegan: beginDrag,
+                onChanged: updateDrag,
+                onEnded: endDrag,
+                onCancelled: cancelDrag
+            )
+            .allowsHitTesting(false)
+        )
         .onChange(of: openID) { _, newValue in
-            // 其他行展开时，本行自动收起
-            if newValue != rowId, !dragActive, offset != 0 {
-                withAnimation(.easeOut(duration: 0.22)) {
+            // 其他行展开时，本行平滑收起
+            if newValue != rowId, !isDragging, offset != 0 {
+                withAnimation(snapAnimation) {
                     offset = 0
                 }
             }
         }
+        .onDisappear {
+            triggerTask?.cancel()
+        }
     }
 
-    /// 整块灰色底，图标和文字按各自颜色区分（重命名蓝色 / 删除红色 / 重置黄色）
-    private var actionButtons: some View {
-        HStack(spacing: 0) {
-            ForEach(actions.indices, id: \.self) { index in
-                let action = actions[index]
-                Button {
-                    openID = nil
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        offset = 0
-                    }
-                    withAnimation(.easeInOut(duration: 0.3)) {
-                        action.action()
-                    }
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: action.systemImage)
-                            .font(.footnote.weight(.semibold))
-                        Text(action.title)
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(action.tint)
-                    .frame(width: actionWidth)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
+    // MARK: - 手势状态
+
+    private func beginDrag() {
+        triggerTask?.cancel()
+        isDragging = true
+        startedOpen = (openID == rowId)
+        crossedOpen = startedOpen
+        crossedTrigger = false
+        if !startedOpen {
+            openID = rowId
+        }
+    }
+
+    private func updateDrag(translation: CGPoint, velocity: CGPoint) {
+        let dx = translation.x
+
+        if startedOpen {
+            if dx < 0 {
+                // 第二段：展开后继续向左滑，逐渐变沉
+                let overpull = -dx
+                offset = -totalActionsWidth - rubberBand(overpull, dimension: 150, coefficient: 0.55)
+                if overpull >= triggerDistance, !crossedTrigger {
+                    crossedTrigger = true
+                    Haptics.impact(.medium)
+                } else if overpull < triggerDistance * 0.75 {
+                    crossedTrigger = false
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(action.title)
+            } else {
+                offset = min(0, -totalActionsWidth + dx)
+            }
+            return
+        }
+
+        if dx < 0 {
+            let pulled = -dx
+            if pulled <= totalActionsWidth {
+                offset = -pulled
+                if crossedOpen, pulled < totalActionsWidth * 0.7 {
+                    crossedOpen = false
+                }
+            } else {
+                // 第一段：滑过按钮宽度后阻力变大
+                let over = pulled - totalActionsWidth
+                offset = -totalActionsWidth - rubberBand(over, dimension: 160, coefficient: 0.5)
+                if !crossedOpen, over > 4 {
+                    crossedOpen = true
+                    Haptics.impact(.light)
+                }
+            }
+        } else {
+            offset = 0
+        }
+    }
+
+    private func endDrag(translation: CGPoint, velocity: CGPoint) {
+        isDragging = false
+        let dx = translation.x
+
+        if startedOpen {
+            let pulledLeft = dx <= -triggerDistance
+                || (velocity.x < -650 && dx < -18)
+            if pulledLeft {
+                triggerLastAction()
+            } else {
+                let closing = offset > -(totalActionsWidth * 0.55) || velocity.x > 420
+                let target: CGFloat = closing ? 0 : -totalActionsWidth
+                withAnimation(snapAnimation) {
+                    offset = target
+                }
+                openID = closing ? nil : rowId
+            }
+            return
+        }
+
+        let rawOpen = max(0, -dx)
+        let projectedOpen = rawOpen + max(0, -velocity.x) * 0.12
+        let shouldOpen = offset < -(totalActionsWidth * 0.32)
+            || projectedOpen > totalActionsWidth * 0.55
+        let target: CGFloat = shouldOpen ? -totalActionsWidth : 0
+        withAnimation(snapAnimation) {
+            offset = target
+        }
+        openID = shouldOpen ? rowId : nil
+    }
+
+    private func cancelDrag() {
+        isDragging = false
+        crossedTrigger = false
+        let target: CGFloat = startedOpen ? -totalActionsWidth : 0
+        withAnimation(snapAnimation) {
+            offset = target
+        }
+        if !startedOpen {
+            openID = nil
+        }
+    }
+
+    /// 回弹吸附：拉得越远越沉，避免一下子滑出很长
+    private func rubberBand(_ distance: CGFloat, dimension: CGFloat, coefficient: CGFloat) -> CGFloat {
+        guard distance > 0 else { return 0 }
+        return (distance * coefficient * dimension) / (dimension + coefficient * distance)
+    }
+
+    private func closeRow() {
+        openID = nil
+        withAnimation(snapAnimation) {
+            offset = 0
+        }
+    }
+
+    // MARK: - 第二段触发
+
+    private func triggerLastAction() {
+        guard let action = actions.last?.action else { return }
+        crossedTrigger = false
+        openID = nil
+        // 先回弹收回，再执行删除 / 重置，避免松手瞬间整行消失
+        withAnimation(settleAnimation) {
+            offset = 0
+        }
+        triggerTask?.cancel()
+        triggerTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(settleAnimation) {
+                action()
             }
         }
-        .background(Color(.systemGray4))
+    }
+
+    // MARK: - 下层操作按钮
+
+    private func actionButton(_ action: SwipeAction) -> some View {
+        Button {
+            guard !isDragging else { return }
+            Haptics.impact(.light)
+            openID = nil
+            withAnimation(snapAnimation) {
+                offset = 0
+                action.action()
+            }
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: action.systemImage)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(action.title)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(action.tint)
+            .frame(width: actionWidth)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(action.title)
+    }
+}
+
+// MARK: - 横向拖动手势
+
+/// 只负责识别「横向拖动」的 UIPanGestureRecognizer 桥接。
+/// 挂到行所在页面的顶层容器上，通过手势代理判断：触点必须落在本行内，且拖动方向以横向为主；
+/// 纵向拖动直接返回 false，不拦截 ScrollView 的滚动。
+private struct RowPanObserver: UIViewRepresentable {
+    var onBegan: () -> Void
+    var onChanged: (CGPoint, CGPoint) -> Void
+    var onEnded: (CGPoint, CGPoint) -> Void
+    var onCancelled: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.onWindowChange = { [weak coordinator = context.coordinator, weak view] in
+            guard let coordinator, let view else { return }
+            coordinator.attach(rowView: view)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: HostView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.attach(rowView: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: HostView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class HostView: UIView {
+        var onWindowChange: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindowChange?()
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: RowPanObserver
+        private weak var rowView: UIView?
+        private weak var pan: UIPanGestureRecognizer?
+
+        init(_ parent: RowPanObserver) {
+            self.parent = parent
+        }
+
+        func attach(rowView: UIView) {
+            self.rowView = rowView
+            guard rowView.window != nil else {
+                detach()
+                return
+            }
+            let host = topContainer(for: rowView)
+            if pan?.view === host {
+                return
+            }
+            detach()
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            recognizer.maximumNumberOfTouches = 1
+            recognizer.cancelsTouchesInView = true
+            recognizer.delaysTouchesBegan = false
+            recognizer.delegate = self
+            host.addGestureRecognizer(recognizer)
+            pan = recognizer
+        }
+
+        func detach() {
+            if let pan {
+                pan.view?.removeGestureRecognizer(pan)
+            }
+            pan = nil
+        }
+
+        /// 找到行所在页面最顶层的非窗口祖先视图，作为手势挂载点；
+        /// 这样全屏相机页等上层页面出现时，不会误触发下层列表的手势。
+        private func topContainer(for view: UIView) -> UIView {
+            var current = view
+            while let parent = current.superview, !(parent is UIWindow) {
+                current = parent
+            }
+            return current
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let rowView,
+                  rowView.window != nil,
+                  let host = pan.view else { return false }
+            guard rowView.bounds.width > 0, rowView.bounds.height > 0 else { return false }
+            // 上层弹出全屏页 / 弹窗（相机、查看大图、重命名等）时，不让下层列表的行手势生效
+            if hasPresentedController(from: rowView) { return false }
+            let point = pan.location(in: rowView)
+            guard rowView.bounds.contains(point) else { return false }
+            let windowPoint = pan.location(in: rowView.window)
+            guard isRowHitVisible(rowView, windowPoint: windowPoint) else { return false }
+
+            let velocity = pan.velocity(in: host)
+            let translation = pan.translation(in: host)
+            let horizontalVelocity = abs(velocity.x) > abs(velocity.y) * 1.35
+            let horizontalTranslation = abs(translation.x) > abs(translation.y) * 1.35
+            let movingEnough = abs(velocity.x) > 12 || abs(translation.x) > 8
+            return (horizontalVelocity || horizontalTranslation) && movingEnough
+        }
+
+        private func hasPresentedController(from view: UIView) -> Bool {
+            var responder: UIResponder? = view
+            while let current = responder {
+                if let viewController = current as? UIViewController {
+                    var candidate: UIViewController? = viewController
+                    while let parent = candidate {
+                        if parent.presentedViewController != nil { return true }
+                        candidate = parent.parent
+                    }
+                    break
+                }
+                responder = current.next
+            }
+            var root = view.window?.rootViewController
+            while let current = root {
+                if current.presentedViewController != nil { return true }
+                root = current.parent
+            }
+            return false
+        }
+
+        /// 判断触点对应的行当前确实可见：未被隐藏、在滚动区域可视范围内
+        private func isRowHitVisible(_ rowView: UIView, windowPoint: CGPoint) -> Bool {
+            guard let window = rowView.window, window.bounds.contains(windowPoint) else { return false }
+            let rowRect = rowView.convert(rowView.bounds, to: window)
+            guard rowRect.contains(windowPoint) else { return false }
+            var current: UIView? = rowView
+            while let view = current, view !== window {
+                if view.isHidden || view.alpha < 0.01 { return false }
+                current = view.superview
+            }
+            var ancestor = rowView.superview
+            while let view = ancestor {
+                if let scrollView = view as? UIScrollView {
+                    let pointInScroll = scrollView.convert(windowPoint, from: nil)
+                    if !scrollView.bounds.contains(pointInScroll) { return false }
+                    break
+                }
+                if view is UIWindow { break }
+                ancestor = view.superview
+            }
+            return true
+        }
+
+        /// 允许与 ScrollView 的滚动手势同时识别；纵向时本手势不会开始，横向时滚动视图没有横向位移
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        @objc private func handlePan(_ gestureRecognizer: UIPanGestureRecognizer) {
+            guard let host = gestureRecognizer.view else { return }
+            let translation = gestureRecognizer.translation(in: host)
+            let velocity = gestureRecognizer.velocity(in: host)
+            switch gestureRecognizer.state {
+            case .began:
+                parent.onBegan()
+            case .changed:
+                parent.onChanged(translation, velocity)
+            case .ended:
+                parent.onEnded(translation, velocity)
+            case .cancelled, .failed:
+                parent.onCancelled()
+            default:
+                break
+            }
+        }
     }
 }

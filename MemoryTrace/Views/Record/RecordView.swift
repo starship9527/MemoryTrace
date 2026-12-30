@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// 记录页：今日日期与进度、今日清单进度卡片、今日记录列表、右下角「随手拍」玻璃按钮（长按选模式）
+/// 记录页：今日日期与进度、今日清单进度卡片、今日记录列表、右下角「随手拍」玻璃按钮（轻点直接随手拍）
 struct RecordView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.modelContext) private var modelContext
@@ -15,7 +15,6 @@ struct RecordView: View {
     @State private var openRecordId: UUID?
     @State private var renameTargetId: UUID?
     @State private var renameText = ""
-    @State private var showCaptureMenu = false
     @Namespace private var photoNamespace
 
     private var accent: Color { Color(hex: accentHex) }
@@ -43,29 +42,11 @@ struct RecordView: View {
                     .padding(.bottom, 120)
                 }
 
-                if showCaptureMenu {
-                    // 点空白关闭长按菜单
-                    Color.black.opacity(0.001)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            closeCaptureMenu()
-                        }
-                }
-
-                VStack(alignment: .trailing, spacing: 10) {
-                    if showCaptureMenu {
-                        captureMenu
-                            .transition(.scale(scale: 0.86, anchor: .bottomTrailing).combined(with: .opacity))
-                    }
-                    captureButton
-                }
-                .padding(.trailing, 22)
-                .padding(.bottom, 18)
+                captureButton
             }
             .toolbar(.hidden, for: .navigationBar)
             .onDisappear {
                 openRecordId = nil
-                showCaptureMenu = false
             }
             .fullScreenCover(item: $captureMode) { mode in
                 RecordCaptureFlow(initialMode: mode)
@@ -280,90 +261,25 @@ struct RecordView: View {
         .cardBackground(cornerRadius: 22)
     }
 
-    // MARK: - 右下角「随手拍」玻璃按钮（轻点随手拍，长按弹出自制菜单选自由记录 / 事项记录）
+    // MARK: - 右下角「随手拍」玻璃按钮（轻点直接随手拍，与清单页相机按钮样式一致）
 
     private var captureButton: some View {
-        Image(systemName: "camera.fill")
-            .font(.system(size: 23, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 62, height: 62)
-            .contentShape(Circle())
-            .glassEffect(.regular.tint(accent).interactive(), in: Circle())
-            .gesture(
-                // 长按优先，未达时长则按轻点处理；不用系统 contextMenu，长按没有矩形预览阴影
-                LongPressGesture(minimumDuration: 0.45)
-                    .onEnded { _ in
-                        Haptics.impact(.light)
-                        withAnimation(.snappy) {
-                            showCaptureMenu = true
-                        }
-                    }
-                    .exclusively(
-                        before: TapGesture().onEnded {
-                            if showCaptureMenu {
-                                closeCaptureMenu()
-                                return
-                            }
-                            Haptics.impact(.light)
-                            captureMode = .free
-                        }
-                    )
-            )
-            .accessibilityLabel("随手拍")
-            .accessibilityHint("轻点随手拍；长按可选择事项记录")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction(named: "事项记录") {
-                captureMode = .item
-            }
-    }
-
-    /// 长按后弹出的小菜单（替代系统 contextMenu，避免长按预览的矩形阴影）
-    private var captureMenu: some View {
-        VStack(spacing: 0) {
-            captureMenuRow(title: "随手拍", systemImage: "camera.fill") {
-                closeCaptureMenu()
-                captureMode = .free
-            }
-            Divider()
-                .padding(.leading, 46)
-            captureMenuRow(title: "事项记录", systemImage: "list.bullet.rectangle") {
-                closeCaptureMenu()
-                captureMode = .item
-            }
-        }
-        .frame(width: 188)
-        .background(
-            Color(.secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color(.separator).opacity(0.5), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
-    }
-
-    private func captureMenuRow(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .font(.body.weight(.medium))
-                    .frame(width: 22)
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
+        Button {
+            Haptics.impact(.light)
+            captureMode = .free
+        } label: {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 23, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 62, height: 62)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-    }
-
-    private func closeCaptureMenu() {
-        withAnimation(.snappy) {
-            showCaptureMenu = false
-        }
+        .glassEffect(.regular.tint(accent).interactive(), in: Circle())
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        .padding(.trailing, 22)
+        .padding(.bottom, 18)
+        .accessibilityLabel("随手拍")
+        .accessibilityHint("轻点直接随手拍")
     }
 }
