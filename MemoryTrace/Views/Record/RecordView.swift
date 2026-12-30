@@ -15,6 +15,7 @@ struct RecordView: View {
     @State private var openRecordId: UUID?
     @State private var renameTargetId: UUID?
     @State private var renameText = ""
+    @State private var rowSwipeActive = false
     @Namespace private var photoNamespace
 
     private var accent: Color { Color(hex: accentHex) }
@@ -41,12 +42,14 @@ struct RecordView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 120)
                 }
+                .scrollDisabled(rowSwipeActive)
 
                 captureButton
             }
             .toolbar(.hidden, for: .navigationBar)
             .onDisappear {
                 openRecordId = nil
+                rowSwipeActive = false
             }
             .fullScreenCover(item: $captureMode) { mode in
                 RecordCaptureFlow(initialMode: mode)
@@ -192,7 +195,10 @@ struct RecordView: View {
                     Haptics.impact(.medium)
                     ConfirmationActions.delete(record, context: modelContext)
                 }
-            ]
+            ],
+            onDraggingChange: { active in
+                rowSwipeActive = active
+            }
         ) {
             HStack(spacing: 14) {
                 // 只有点缩略图才打开大图；点旁边空白不响应。行展开时让整行点击只负责收起

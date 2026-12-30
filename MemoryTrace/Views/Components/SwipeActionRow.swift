@@ -20,6 +20,8 @@ struct SwipeActionRow<Content: View>: View {
     let rowId: UUID
     @Binding var openID: UUID?
     let actions: [SwipeAction]
+    /// 开始 / 结束横向拖动时回调，页面可据此临时关闭纵向滚动
+    var onDraggingChange: ((Bool) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     @State private var offset: CGFloat = 0
@@ -53,16 +55,7 @@ struct SwipeActionRow<Content: View>: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: max(rowHeight, 1))
 
-            HStack(spacing: 0) {
-                ForEach(actions.indices, id: \.self) { index in
-                    actionButton(actions[index])
-                }
-            }
-            .frame(width: totalActionsWidth)
-            .frame(height: max(rowHeight, 1))
-            .allowsHitTesting(offset <= -(totalActionsWidth - 1) && !isDragging)
-
-            // 上层：行内容卡片随手势平移，并带一点点抬升阴影强化层叠感
+            // 中层：行内容卡片随手势平移，并带一点点抬升阴影强化层叠感
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -86,6 +79,19 @@ struct SwipeActionRow<Content: View>: View {
                             closeRow()
                         }
                 )
+
+            // 操作层放在最上层并裁切到当前露出的宽度：视觉上像从灰底里露出来，
+            // 点击时又不会被上层卡片的手势挡住
+            HStack(spacing: 0) {
+                ForEach(actions.indices, id: \.self) { index in
+                    actionButton(actions[index])
+                }
+            }
+            .frame(width: totalActionsWidth, height: max(rowHeight, 1))
+            .frame(width: max(-offset, 1), height: max(rowHeight, 1), alignment: .trailing)
+            .clipped()
+            .allowsHitTesting(offset <= -(totalActionsWidth - 1) && !isDragging)
+            .zIndex(1)
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .background(
@@ -107,6 +113,10 @@ struct SwipeActionRow<Content: View>: View {
         }
         .onDisappear {
             triggerTask?.cancel()
+            if isDragging {
+                isDragging = false
+                onDraggingChange?(false)
+            }
         }
     }
 
@@ -115,6 +125,7 @@ struct SwipeActionRow<Content: View>: View {
     private func beginDrag() {
         triggerTask?.cancel()
         isDragging = true
+        onDraggingChange?(true)
         startedOpen = (openID == rowId)
         crossedOpen = startedOpen
         crossedTrigger = false
@@ -166,6 +177,7 @@ struct SwipeActionRow<Content: View>: View {
 
     private func endDrag(translation: CGPoint, velocity: CGPoint) {
         isDragging = false
+        onDraggingChange?(false)
         let dx = translation.x
 
         if startedOpen {
@@ -197,6 +209,7 @@ struct SwipeActionRow<Content: View>: View {
 
     private func cancelDrag() {
         isDragging = false
+        onDraggingChange?(false)
         crossedTrigger = false
         let target: CGFloat = startedOpen ? -totalActionsWidth : 0
         withAnimation(snapAnimation) {
@@ -264,8 +277,18 @@ struct SwipeActionRow<Content: View>: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SwipeActionPressStyle())
         .accessibilityLabel(action.title)
+    }
+}
+
+/// 左滑操作按钮的按压反馈：轻微缩小并变淡
+private struct SwipeActionPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .opacity(configuration.isPressed ? 0.5 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -317,9 +340,18 @@ private struct RowPanObserver: UIViewRepresentable {
         var parent: RowPanObserver
         private weak var rowView: UIView?
         private weak var pan: UIPanGestureRecognizer?
+        private weak var lockedScrollView: UIScrollView?
+        private var scrollPanWasEnabled = true
+        private var startTranslation: CGPoint = .zero
 
         init(_ parent: RowPanObserver) {
             self.parent = parent
+        }
+
+        deinit {
+            if let scrollView = lockedScrollView {
+                scrollView.panGestureRecognizer.isEnabled = scrollPanWasEnabled
+            }
         }
 
         func attach(rowView: UIView) {
@@ -343,6 +375,7 @@ private struct RowPanObserver: UIViewRepresentable {
         }
 
         func detach() {
+            unlockScroll()
             if let pan {
                 pan.view?.removeGestureRecognizer(pan)
             }
@@ -377,7 +410,12 @@ private struct RowPanObserver: UIViewRepresentable {
             let horizontalVelocity = abs(velocity.x) > abs(velocity.y) * 1.35
             let horizontalTranslation = abs(translation.x) > abs(translation.y) * 1.35
             let movingEnough = abs(velocity.x) > 12 || abs(translation.x) > 8
-            return (horizontalVelocity || horizontalTranslation) && movingEnough
+            let allowed = (horizontalVelocity || horizontalTranslation) && movingEnough
+            if allowed {
+                // 横向手势确认后立刻锁住所在滚动视图的拖动，避免左滑时页面跟着上下滚动
+                lockScroll(from: rowView)
+            }
+            return allowed
         }
 
         private func hasPresentedController(from view: UIView) -> Bool {
@@ -424,7 +462,29 @@ private struct RowPanObserver: UIViewRepresentable {
             return true
         }
 
-        /// 允许与 ScrollView 的滚动手势同时识别；纵向时本手势不会开始，横向时滚动视图没有横向位移
+        private func lockScroll(from view: UIView) {
+            guard lockedScrollView == nil else { return }
+            var current = view.superview
+            while let ancestor = current {
+                if let scrollView = ancestor as? UIScrollView {
+                    lockedScrollView = scrollView
+                    scrollPanWasEnabled = scrollView.panGestureRecognizer.isEnabled
+                    scrollView.panGestureRecognizer.isEnabled = false
+                    return
+                }
+                if ancestor is UIWindow { break }
+                current = ancestor.superview
+            }
+        }
+
+        private func unlockScroll() {
+            if let scrollView = lockedScrollView {
+                scrollView.panGestureRecognizer.isEnabled = scrollPanWasEnabled
+            }
+            lockedScrollView = nil
+        }
+
+        /// 允许与滚动视图手势同时识别；纵向时本手势不会开始，横向时在 shouldBegin 中已锁住滚动视图
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
@@ -438,12 +498,25 @@ private struct RowPanObserver: UIViewRepresentable {
             let velocity = gestureRecognizer.velocity(in: host)
             switch gestureRecognizer.state {
             case .began:
+                startTranslation = translation
                 parent.onBegan()
             case .changed:
-                parent.onChanged(translation, velocity)
+                parent.onChanged(
+                    CGPoint(
+                        x: translation.x - startTranslation.x,
+                        y: translation.y - startTranslation.y
+                    ),
+                    velocity
+                )
             case .ended:
-                parent.onEnded(translation, velocity)
+                let adjusted = CGPoint(
+                    x: translation.x - startTranslation.x,
+                    y: translation.y - startTranslation.y
+                )
+                unlockScroll()
+                parent.onEnded(adjusted, velocity)
             case .cancelled, .failed:
+                unlockScroll()
                 parent.onCancelled()
             default:
                 break

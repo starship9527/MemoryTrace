@@ -19,6 +19,7 @@ struct TimelinePageView: View {
     @State private var openRecordId: UUID?
     @State private var renameTargetId: UUID?
     @State private var renameText = ""
+    @State private var rowSwipeActive = false
     @Namespace private var photoNamespace
 
     private var accent: Color { Color(hex: accentHex) }
@@ -67,6 +68,7 @@ struct TimelinePageView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 120)
                 }
+                .scrollDisabled(rowSwipeActive)
             }
             .toolbar(.hidden, for: .navigationBar)
             .onChange(of: searchText) { _, _ in
@@ -78,6 +80,7 @@ struct TimelinePageView: View {
             }
             .onDisappear {
                 openRecordId = nil
+                rowSwipeActive = false
             }
             .fullScreenCover(item: $viewingItem) { item in
                 PhotoViewer(item: item)
@@ -274,7 +277,10 @@ struct TimelinePageView: View {
                     Haptics.impact(.medium)
                     ConfirmationActions.delete(record, context: modelContext)
                 }
-            ]
+            ],
+            onDraggingChange: { active in
+                rowSwipeActive = active
+            }
         ) {
             HStack(spacing: 14) {
                 // 只有点缩略图才打开大图；点旁边空白不响应。行展开时让整行点击只负责收起

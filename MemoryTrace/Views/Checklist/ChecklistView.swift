@@ -21,6 +21,7 @@ struct ChecklistView: View {
     @State private var captureRequest: ChecklistCaptureRequest?
     @State private var viewingItem: PhotoViewerItem?
     @State private var openItemId: UUID?
+    @State private var rowSwipeActive = false
     @State private var showAddSheet = false
     @State private var addingChecklist = false
     @State private var showFireworks = false
@@ -87,9 +88,11 @@ struct ChecklistView: View {
             }
             .onChange(of: effectiveSelectedId) { _, _ in
                 openItemId = nil
+                rowSwipeActive = false
             }
             .onDisappear {
                 fireworksTask?.cancel()
+                rowSwipeActive = false
             }
             .fullScreenCover(item: $captureRequest) { request in
                 ChecklistCaptureFlow(checklistId: request.checklistId, startItemId: request.itemId)
@@ -199,6 +202,7 @@ struct ChecklistView: View {
             .padding(.bottom, 130)
         }
         .scrollIndicators(.hidden)
+        .scrollDisabled(rowSwipeActive)
     }
 
     // MARK: - 进度
@@ -267,7 +271,10 @@ struct ChecklistView: View {
                             Haptics.impact(.medium)
                             ConfirmationActions.resetTodayConfirmation(for: item, context: modelContext)
                         }
-                    ]
+                    ],
+                    onDraggingChange: { active in
+                        rowSwipeActive = active
+                    }
                 ) {
                     itemRowContent(item, record: record)
                         .accessibilityElement(children: .combine)
@@ -279,21 +286,23 @@ struct ChecklistView: View {
                         }
                 }
             } else {
-                Button {
+                // 未确认事项：只有右侧「拍照确认」按钮可点，点行内其他区域不进入拍照
+                itemRowContent(item, record: nil) {
                     Haptics.impact(.light)
                     captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
-                } label: {
-                    itemRowContent(item, record: nil)
                 }
-                .buttonStyle(.plain)
+                .accessibilityElement(children: .contain)
                 .accessibilityLabel("\(item.name)，未确认")
-                .accessibilityHint("轻点拍照确认")
             }
         }
     }
 
-    /// 事项行内容（纯展示，点击与滑动统一交给外层处理，避免滑动时误触发点击）
-    private func itemRowContent(_ item: ChecklistItem, record: Confirmation?) -> some View {
+    /// 事项行内容（纯展示；未确认时仅右侧「拍照确认」按钮响应点击）
+    private func itemRowContent(
+        _ item: ChecklistItem,
+        record: Confirmation?,
+        onCapture: @escaping () -> Void = {}
+    ) -> some View {
         HStack(spacing: 14) {
             thumbnail(for: item, record: record)
 
@@ -319,12 +328,18 @@ struct ChecklistView: View {
                     .font(.title3)
                     .foregroundStyle(.green)
             } else {
-                Text("拍照确认")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(checklistAccentText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(checklistAccent.opacity(0.18), in: Capsule())
+                Button(action: onCapture) {
+                    Text("拍照确认")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(checklistAccentText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(checklistAccent.opacity(0.18), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("拍照确认 \(item.name)")
+                .accessibilityHint("轻点拍摄该事项")
             }
         }
         .padding(12)
