@@ -15,7 +15,7 @@ struct FireworksView: View {
     @State private var didFinish = false
 
     var body: some View {
-        TimelineView(AnimationTimeline()) { timeline in
+        TimelineView(.animation) { timeline in
             Canvas { context, size in
                 guard let model else { return }
                 let elapsed = timeline.date.timeIntervalSince(startDate)

@@ -15,7 +15,7 @@ struct RootView: View {
                 RecordView()
             }
             Tab("动态", systemImage: "calendar", value: AppTab.timeline) {
-                TimelineView()
+                TimelinePageView()
             }
             Tab("清单", systemImage: "checklist", value: AppTab.checklist) {
                 ChecklistView()

@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 /// 动态页：统计、月历、所选日期的完成卡片与确认记录（倒序，可搜索）
-struct TimelineView: View {
+struct TimelinePageView: View {
     @Environment(AppRouter.self) private var router
     @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
     @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
