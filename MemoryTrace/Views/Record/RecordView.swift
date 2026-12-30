@@ -15,6 +15,7 @@ struct RecordView: View {
     @State private var openRecordId: UUID?
     @State private var renameTargetId: UUID?
     @State private var renameText = ""
+    @Namespace private var photoNamespace
 
     private var accent: Color { Color(hex: accentHex) }
 
@@ -49,6 +50,7 @@ struct RecordView: View {
             }
             .fullScreenCover(item: $viewingItem) { item in
                 PhotoViewer(item: item)
+                    .navigationTransition(.zoom(sourceID: item.id, in: photoNamespace))
             }
             .alert("重命名记录", isPresented: renamePresented) {
                 TextField("记录名称", text: $renameText)
@@ -192,6 +194,7 @@ struct RecordView: View {
             HStack(spacing: 14) {
                 // 只有点缩略图才打开大图；点旁边空白不响应。行展开时让整行点击只负责收起
                 RecordPhotoThumbnail(fileName: record.photoFileName, size: 58, cornerRadius: 14)
+                    .matchedTransitionSource(id: record.id, in: photoNamespace)
                     .allowsHitTesting(openRecordId == nil)
                     .onTapGesture {
                         guard openRecordId == nil else { return }

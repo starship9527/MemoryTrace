@@ -26,6 +26,7 @@ struct ChecklistView: View {
     @State private var showFireworks = false
     @State private var fireworksKey = UUID()
     @State private var fireworksTask: Task<Void, Never>?
+    @Namespace private var photoNamespace
 
     private var checklistAccent: Color { Color(hex: checklistHex) }
     private var checklistAccentText: Color { Color.accentText(hex: checklistHex, scheme: colorScheme) }
@@ -60,6 +61,7 @@ struct ChecklistView: View {
                             checklistPage(checklist)
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                     bottomAction
                 }
@@ -94,6 +96,7 @@ struct ChecklistView: View {
             }
             .fullScreenCover(item: $viewingItem) { item in
                 PhotoViewer(item: item)
+                    .navigationTransition(.zoom(sourceID: item.id, in: photoNamespace))
             }
             .sheet(isPresented: $showAddSheet, onDismiss: {
                 guard addingChecklist else { return }
@@ -266,22 +269,20 @@ struct ChecklistView: View {
                         }
                     ],
                     onTap: { location in
-                        if isThumbnailTap(location) {
-                            // 点缩略图：全屏查看照片
-                            Haptics.impact(.light)
-                            viewingItem = PhotoViewerItem(from: record)
-                        } else {
-                            // 点文字 / 空白：重新拍照确认
-                            Haptics.impact(.light)
-                            captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
-                        }
+                        // 已完成事项只有点缩略图才看大图；点文字 / 空白区域不做任何事（需先左滑重置后才能重新拍照）
+                        guard isThumbnailTap(location) else { return }
+                        Haptics.impact(.light)
+                        viewingItem = PhotoViewerItem(from: record)
                     }
                 ) {
                     itemRowContent(item, record: record)
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("\(item.name)，已确认")
-                        .accessibilityHint("轻点缩略图查看大图，点其他区域重新拍照确认；左滑可重置为未拍照")
+                        .accessibilityHint("轻点缩略图查看大图；左滑可重置为未拍照")
                         .accessibilityAddTraits(.isButton)
+                        .accessibilityAction {
+                            viewingItem = PhotoViewerItem(from: record)
+                        }
                 }
             } else {
                 Button {
@@ -345,8 +346,9 @@ struct ChecklistView: View {
     @ViewBuilder
     private func thumbnail(for item: ChecklistItem, record: Confirmation?) -> some View {
         if let record {
-            // 带右上角放大示意小图标，提示可点看大图
+            // 带右上角放大示意小图标，提示可点看大图；作为缩放转场的起点
             RecordPhotoThumbnail(fileName: record.photoFileName, size: 56, cornerRadius: 14)
+                .matchedTransitionSource(id: record.id, in: photoNamespace)
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

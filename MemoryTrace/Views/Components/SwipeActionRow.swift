@@ -11,13 +11,13 @@ struct SwipeAction {
 /// 列表行的左滑操作组件（ScrollView 内使用），两段式：
 /// - 第一段：向左滑露出操作按钮，带较强阻尼（越滑越沉），松手只吸附到展开状态，不会在这一次滑动里触发操作；
 /// - 第二段：按钮已经展开时，再向左滑一下（超过阈值松手）触发最右侧操作（删除 / 重置）；向右滑则收起；
-/// - 滑动与点击由同一个 DragGesture 区分：滑动过程中不会触发点击，只有基本没移动的轻点才算点击。
+/// - 点击与拖动分开：轻点用 SpatialTapGesture，滑动用最小距离 14 的 DragGesture，互不抢占，
+///   行内容不会吞掉已滑出按钮的点击；纵向滚动交给 ScrollView，不拦截。
 /// 同一时间只允许一行展开（通过 openID 绑定协调）。
 struct SwipeActionRow<Content: View>: View {
     let rowId: UUID
     @Binding var openID: UUID?
     let actions: [SwipeAction]
-    var onDraggingChange: ((Bool) -> Void)? = nil
     /// 轻点内容时回调，附带点击位置（内容自身的本地坐标，未滑动时即行内坐标）
     var onTap: ((CGPoint) -> Void)? = nil
     @ViewBuilder var content: () -> Content
@@ -25,43 +25,32 @@ struct SwipeActionRow<Content: View>: View {
     @State private var offset: CGFloat = 0
     @State private var rowHeight: CGFloat = 0
     @State private var dragActive = false
-    @State private var movedBeyondTap = false
     @State private var startedOpen = false
-    @State private var triggerTask: Task<Void, Never>?
+    @State private var pendingTrigger = false
 
     private let actionWidth: CGFloat = 80
     /// 第一段滑过按钮宽度后的阻尼上限（额外最多只能拉出这么多）
     private let firstStageExtra: CGFloat = 44
     /// 第二段滑动的触发阈值（位移，向左为负方向）
     private let secondStageTrigger: CGFloat = 45
-    /// 点击判定：手指移动不超过该距离才算点击
-    private let tapSlop: CGFloat = 10
     private let cornerRadius: CGFloat = 18
 
     private var totalActionsWidth: CGFloat { actionWidth * CGFloat(actions.count) }
 
     private var drag: some Gesture {
-        DragGesture(minimumDistance: 0)
+        DragGesture(minimumDistance: 14)
             .onChanged { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
 
-                if !movedBeyondTap {
-                    if abs(dx) < tapSlop && abs(dy) < tapSlop {
-                        return
-                    }
-                    movedBeyondTap = true
-                }
-
                 if !dragActive {
-                    // 竖向为主：交给列表滚动，不接管
-                    guard abs(dx) > abs(dy) * 1.2 else { return }
+                    // 只有明显横向移动才接管；纵向移动直接放行给 ScrollView
+                    guard abs(dx) > abs(dy) * 1.15 else { return }
                     dragActive = true
                     startedOpen = (openID == rowId)
                     if openID != rowId {
                         openID = rowId
                     }
-                    onDraggingChange?(true)
                 }
 
                 if startedOpen {
@@ -84,22 +73,20 @@ struct SwipeActionRow<Content: View>: View {
                 }
             }
             .onEnded { value in
-                let wasDrag = dragActive
-                let moved = movedBeyondTap
+                guard dragActive else { return }
                 dragActive = false
-                movedBeyondTap = false
-
-                if wasDrag {
-                    onDraggingChange?(false)
-                    if startedOpen {
-                        finishSecondStage(value: value)
-                    } else {
-                        finishFirstStage(value: value)
-                    }
-                } else if !moved {
-                    // 真正的轻点（没有位移）：滑动过程不会走到这里
-                    handleTap(at: value.location)
+                if startedOpen {
+                    finishSecondStage(value: value)
+                } else {
+                    finishFirstStage(value: value)
                 }
+            }
+    }
+
+    private var tap: some Gesture {
+        SpatialTapGesture()
+            .onEnded { value in
+                handleTap(at: value.location)
             }
     }
 
@@ -107,7 +94,7 @@ struct SwipeActionRow<Content: View>: View {
     private func finishFirstStage(value: DragGesture.Value) {
         let shouldOpen = offset < -(totalActionsWidth * 0.3)
             || value.predictedEndTranslation.width < -(totalActionsWidth * 0.5)
-        withAnimation(.snappy) {
+        withAnimation(.easeOut(duration: 0.26)) {
             offset = shouldOpen ? -totalActionsWidth : 0
         }
         openID = shouldOpen ? rowId : nil
@@ -120,26 +107,25 @@ struct SwipeActionRow<Content: View>: View {
             || value.predictedEndTranslation.width <= -(secondStageTrigger * 2)
 
         if shouldTrigger {
-            // 先让整行以较缓的节奏回弹收起，稍后再真正执行删除 / 重置，
-            // 避免一松手整行立刻消失的突兀感
+            guard !pendingTrigger else { return }
+            pendingTrigger = true
+            // 先以较缓的节奏回弹收起，稍后再真正删除 / 重置，避免一松手立刻消失
             let action = actions.last?.action
             openID = nil
-            withAnimation(.easeInOut(duration: 0.42)) {
+            withAnimation(.easeInOut(duration: 0.45)) {
                 offset = 0
             }
-            triggerTask?.cancel()
-            triggerTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 260_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.3)) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                withAnimation(.easeInOut(duration: 0.32)) {
                     action?()
                 }
+                pendingTrigger = false
             }
             return
         }
 
         let shouldClose = offset > -(totalActionsWidth * 0.5)
-        withAnimation(.snappy) {
+        withAnimation(.easeOut(duration: 0.26)) {
             offset = shouldClose ? 0 : -totalActionsWidth
         }
         openID = shouldClose ? nil : rowId
@@ -148,7 +134,7 @@ struct SwipeActionRow<Content: View>: View {
     private func handleTap(at location: CGPoint) {
         // 有行处于展开状态时，轻点只负责收起，不触发其他动作
         if openID != nil {
-            withAnimation(.snappy) {
+            withAnimation(.easeOut(duration: 0.22)) {
                 offset = 0
             }
             openID = nil
@@ -159,11 +145,6 @@ struct SwipeActionRow<Content: View>: View {
 
     var body: some View {
         ZStack(alignment: .trailing) {
-            actionButtons
-                .frame(width: totalActionsWidth, height: max(rowHeight, 1))
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .opacity(offset < -1 ? 1 : 0)
-
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -174,19 +155,34 @@ struct SwipeActionRow<Content: View>: View {
                 .offset(x: offset)
                 .contentShape(Rectangle())
                 .simultaneousGesture(drag)
+                .simultaneousGesture(tap)
+
+            // 已滑出的按钮层放在最上层，裁切到实际露出的宽度：
+            // 既不会盖住行内容，也不会被行内容的点击 / 拖动吞掉
+            if offset < -1 {
+                actionButtons
+                    .frame(width: totalActionsWidth, height: max(rowHeight, 1))
+                    .frame(width: max(-offset, 1), height: max(rowHeight, 1), alignment: .trailing)
+                    .clipShape(
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 0,
+                            bottomLeadingRadius: 0,
+                            bottomTrailingRadius: cornerRadius,
+                            topTrailingRadius: cornerRadius
+                        )
+                    )
+                    .contentShape(Rectangle())
+                    .allowsHitTesting(offset <= -(totalActionsWidth - 1))
+                    .zIndex(1)
+            }
         }
         .onChange(of: openID) { _, newValue in
             // 其他行展开时，本行自动收起
             if newValue != rowId, !dragActive, offset != 0 {
-                withAnimation(.snappy) {
+                withAnimation(.easeOut(duration: 0.22)) {
                     offset = 0
                 }
             }
-        }
-        .onDisappear {
-            // 行被移除（删除 / 重置 / 切换清单）时兜底复位拖动标记并取消未执行的触发
-            triggerTask?.cancel()
-            onDraggingChange?(false)
         }
     }
 
@@ -195,11 +191,13 @@ struct SwipeActionRow<Content: View>: View {
             ForEach(actions.indices, id: \.self) { index in
                 let action = actions[index]
                 Button {
-                    withAnimation(.snappy) {
+                    openID = nil
+                    withAnimation(.easeInOut(duration: 0.25)) {
                         offset = 0
                     }
-                    openID = nil
-                    action.action()
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        action.action()
+                    }
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: action.systemImage)
