@@ -4,6 +4,7 @@ import SwiftData
 /// 动态页：统计、月历、所选日期的完成卡片与确认记录（倒序，可搜索）
 struct TimelineView: View {
     @Environment(AppRouter.self) private var router
+    @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
     @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
     @Query private var completions: [ChecklistCompletion]
 
@@ -15,6 +16,8 @@ struct TimelineView: View {
     }()
     @State private var searchText: String = ""
     @State private var viewingItem: PhotoViewerItem?
+
+    private var accent: Color { Color(hex: accentHex) }
 
     private var markedDays: Set<Date> {
         var set = Set<Date>()
@@ -74,7 +77,7 @@ struct TimelineView: View {
         let summary = StatsCalculator.summary(confirmations: allConfirmations, completions: completions)
         return HStack(spacing: 12) {
             statCard(title: "连续完成", value: "\(summary.streak) 天", systemImage: "flame.fill", tint: .orange)
-            statCard(title: "本月完成率", value: "\(summary.monthRatePercent)%", systemImage: "chart.pie.fill", tint: .blue)
+            statCard(title: "本月完成率", value: "\(summary.monthRatePercent)%", systemImage: "chart.pie.fill", tint: accent)
         }
     }
 
@@ -147,7 +150,7 @@ struct TimelineView: View {
                     .font(.subheadline.weight(.medium))
             }
             .buttonStyle(.bordered)
-            .tint(.blue)
+            .tint(accent)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)

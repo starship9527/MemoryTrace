@@ -10,11 +10,14 @@ struct ConfirmView: View {
     let onFinished: () -> Void
 
     @Environment(\.modelContext) private var modelContext
+    @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
     @Query(sort: \PresetItem.sortOrder) private var presets: [PresetItem]
     @State private var selectedPresetId: UUID?
     @State private var manualName: String = ""
     @State private var saveFailed = false
     @FocusState private var nameFieldFocused: Bool
+
+    private var accent: Color { Color(hex: accentHex) }
 
     private var trimmedManual: String {
         manualName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,7 +122,7 @@ struct ConfirmView: View {
     private var presetChips: some View {
         Group {
             if presets.isEmpty {
-                Text("还没有预设事项，直接在下面手动输入吧。也可以在「设置 → 预设事项」里添加。")
+                Text("还没有预设事项，直接在下面手动输入吧。也可以在「设置 → 预设事项管理」里添加。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -153,11 +156,11 @@ struct ConfirmView: View {
                 Text(preset.name)
             }
             .font(.subheadline.weight(.medium))
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .foregroundStyle(isSelected ? Color.contrastingText(on: accentHex) : Color.primary)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(
-                isSelected ? Color.blue : Color(.secondarySystemGroupedBackground),
+                isSelected ? accent : Color(.secondarySystemGroupedBackground),
                 in: Capsule()
             )
             .overlay(
@@ -207,7 +210,7 @@ struct ConfirmView: View {
         }
         .buttonStyle(.glassProminent)
         .controlSize(.large)
-        .tint(.blue)
+        .tint(accent)
         .disabled(finalName.isEmpty)
         .padding(.horizontal, 20)
         .padding(.top, 8)

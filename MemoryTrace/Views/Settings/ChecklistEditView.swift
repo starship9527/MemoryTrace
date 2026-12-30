@@ -21,7 +21,10 @@ struct ChecklistEditView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ChecklistItem.sortOrder) private var allItems: [ChecklistItem]
+    @AppStorage(AppSettings.checklistAccentKey) private var checklistHex = ThemePalette.defaultChecklistHex
     @State private var activeSheet: ChecklistEditSheet?
+
+    private var checklistAccent: Color { Color(hex: checklistHex) }
 
     private var items: [ChecklistItem] {
         allItems
@@ -36,15 +39,15 @@ struct ChecklistEditView: View {
                     activeSheet = .editChecklist
                 } label: {
                     HStack(spacing: 12) {
-                        Text(checklist.emoji.isEmpty ? "📋" : checklist.emoji)
+                        Text(displayEmoji(checklist.emoji, name: checklist.name, fallback: "📋"))
                             .font(.title2)
                             .frame(width: 40, height: 40)
-                            .background(Color(hex: checklist.colorHex).opacity(0.16), in: Circle())
+                            .background(checklistAccent.opacity(0.16), in: Circle())
                         VStack(alignment: .leading, spacing: 2) {
                             Text(checklist.name)
                                 .font(.headline)
                                 .foregroundStyle(.primary)
-                            Text("轻点编辑名称、图标与颜色")
+                            Text("轻点编辑名称与图标")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -69,7 +72,7 @@ struct ChecklistEditView: View {
                         activeSheet = .editItem(item)
                     } label: {
                         HStack(spacing: 12) {
-                            Text(item.emoji.isEmpty ? "•" : item.emoji)
+                            Text(displayEmoji(item.emoji, name: item.name, fallback: "📌"))
                                 .font(.title3)
                                 .frame(width: 28)
                             Text(item.name)
@@ -118,6 +121,10 @@ struct ChecklistEditView: View {
         }
     }
 
+    private func displayEmoji(_ emoji: String, name: String, fallback: String) -> String {
+        emoji.isEmpty ? EmojiMatcher.match(name, fallback: fallback) : emoji
+    }
+
     private func move(from source: IndexSet, to destination: Int) {
         var array = items
         array.move(fromOffsets: source, toOffset: destination)
@@ -136,7 +143,7 @@ struct ChecklistEditView: View {
     }
 }
 
-/// 新增 / 编辑清单里的单个事项（名称 + emoji）
+/// 新增 / 编辑清单里的单个事项（名称 + 自动匹配 / 面板挑选 emoji，不提供图标文字输入）
 struct ChecklistItemEditorView: View {
     let checklist: Checklist
     let item: ChecklistItem?
@@ -157,16 +164,11 @@ struct ChecklistItemEditorView: View {
                     TextField("例如：门锁、窗户、燃气灶", text: $name)
                 }
                 Section {
-                    TextField("一个 emoji，例如 🔒", text: $emoji)
-                        .onChange(of: emoji) { _, newValue in
-                            if newValue.count > 2 {
-                                emoji = String(newValue.prefix(2))
-                            }
-                        }
+                    EmojiPickerField(name: $name, emoji: $emoji, fallback: "📌")
                 } header: {
-                    Text("图标（可选）")
+                    Text("图标")
                 } footer: {
-                    Text("未完成时在清单里显示这个 emoji；完成后显示确认照片。")
+                    Text("输入名称会自动匹配最接近的图标，也可以点右侧图标自己选。未完成时在清单里显示这个图标，完成后显示确认照片。")
                 }
                 if isEditing {
                     Section {
@@ -200,10 +202,11 @@ struct ChecklistItemEditorView: View {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return }
         let trimmedEmoji = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalEmoji = trimmedEmoji.isEmpty ? EmojiMatcher.match(trimmedName, fallback: "📌") : trimmedEmoji
 
         if let item {
             item.name = trimmedName
-            item.emoji = trimmedEmoji
+            item.emoji = finalEmoji
         } else {
             let siblings = allItems.filter { $0.checklistId == checklist.id }
             let nextOrder = (siblings.map { $0.sortOrder }.max() ?? -1) + 1
@@ -211,7 +214,7 @@ struct ChecklistItemEditorView: View {
                 ChecklistItem(
                     checklistId: checklist.id,
                     name: trimmedName,
-                    emoji: trimmedEmoji,
+                    emoji: finalEmoji,
                     sortOrder: nextOrder
                 )
             )

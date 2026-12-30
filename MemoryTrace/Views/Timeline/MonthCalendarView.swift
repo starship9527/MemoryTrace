@@ -6,6 +6,9 @@ struct MonthCalendarView: View {
     @Binding var displayedMonth: Date
     let markedDays: Set<Date>
 
+    @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
+
+    private var accent: Color { Color(hex: accentHex) }
     private let calendar = Calendar.current
     private let weekdaySymbols = ["一", "二", "三", "四", "五", "六", "日"]
 
@@ -62,7 +65,7 @@ struct MonthCalendarView: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.blue)
+                .foregroundStyle(accent)
                 .frame(width: 34, height: 34)
                 .background(Color(.tertiarySystemFill), in: Circle())
                 .contentShape(Circle())
@@ -105,16 +108,16 @@ struct MonthCalendarView: View {
             VStack(spacing: 2) {
                 Text("\(dayNumber)")
                     .font(.subheadline.weight(isSelected || isToday ? .bold : .regular).monospacedDigit())
-                    .foregroundStyle(isSelected ? Color.white : (isToday ? Color.blue : Color.primary))
+                    .foregroundStyle(isSelected ? Color.white : (isToday ? accent : Color.primary))
                 Circle()
-                    .fill(hasMark ? (isSelected ? Color.white : Color.blue) : Color.clear)
+                    .fill(hasMark ? (isSelected ? Color.white : accent) : Color.clear)
                     .frame(width: 5, height: 5)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 42)
             .background(
                 Circle()
-                    .fill(isSelected ? Color.blue : Color.clear)
+                    .fill(isSelected ? accent : Color.clear)
                     .frame(width: 38, height: 38)
             )
             .contentShape(Rectangle())

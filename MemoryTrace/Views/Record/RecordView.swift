@@ -1,15 +1,18 @@
 import SwiftUI
 import SwiftData
 
-/// 记录页：今日日期与进度、今日清单进度卡片、今日记录列表、右下角玻璃拍照按钮
+/// 记录页：今日日期与进度、今日清单进度卡片、今日记录列表、右下角「随手拍」玻璃按钮（长按选模式）
 struct RecordView: View {
     @Environment(AppRouter.self) private var router
     @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
     @Query(sort: \Checklist.sortOrder) private var checklists: [Checklist]
     @Query(sort: \ChecklistItem.sortOrder) private var allItems: [ChecklistItem]
 
-    @State private var showCamera = false
+    @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
+    @State private var captureMode: RecordCaptureMode?
     @State private var viewingItem: PhotoViewerItem?
+
+    private var accent: Color { Color(hex: accentHex) }
 
     private var todayRecords: [Confirmation] {
         Queries.confirmations(on: Date(), from: allConfirmations)
@@ -37,8 +40,8 @@ struct RecordView: View {
                 captureButton
             }
             .toolbar(.hidden, for: .navigationBar)
-            .fullScreenCover(isPresented: $showCamera) {
-                RecordCaptureFlow()
+            .fullScreenCover(item: $captureMode) { mode in
+                RecordCaptureFlow(initialMode: mode)
             }
             .fullScreenCover(item: $viewingItem) { item in
                 PhotoViewer(item: item)
@@ -97,7 +100,7 @@ struct RecordView: View {
                 Text(checklist.emoji.isEmpty ? "🗂️" : checklist.emoji)
                     .font(.title3)
                     .frame(width: 34, height: 34)
-                    .background(Color(hex: checklist.colorHex).opacity(0.16), in: Circle())
+                    .background(accent.opacity(0.16), in: Circle())
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -110,7 +113,7 @@ struct RecordView: View {
                             .foregroundStyle(finished ? Color.green : Color.secondary)
                     }
                     ProgressView(value: total == 0 ? 0 : Double(done) / Double(total))
-                        .tint(finished ? Color.green : Color.blue)
+                        .tint(finished ? Color.green : accent)
                 }
 
                 Image(systemName: "chevron.right")
@@ -187,7 +190,7 @@ struct RecordView: View {
             Text("今天还没有确认记录")
                 .font(.headline)
                 .foregroundStyle(.primary)
-            Text("点右下角的相机按钮，拍一张照片\n就是一条可以回看的凭证")
+            Text("点右下角「随手拍」，拍一张照片\n就是一条可以回看的凭证")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -198,12 +201,12 @@ struct RecordView: View {
         .cardBackground(cornerRadius: 22)
     }
 
-    // MARK: - 右下角玻璃拍照按钮（全 App 唯一的主入口 FAB）
+    // MARK: - 右下角「随手拍」玻璃按钮（轻点随手拍，长按选自由记录 / 事项记录）
 
     private var captureButton: some View {
         Button {
             Haptics.impact(.light)
-            showCamera = true
+            captureMode = .free
         } label: {
             Image(systemName: "camera.fill")
                 .font(.system(size: 23, weight: .semibold))
@@ -212,11 +215,23 @@ struct RecordView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.tint(.blue).interactive(), in: Circle())
+        .glassEffect(.regular.tint(accent).interactive(), in: Circle())
         .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        .contextMenu {
+            Button {
+                captureMode = .free
+            } label: {
+                Label("随手拍", systemImage: "camera.fill")
+            }
+            Button {
+                captureMode = .item
+            } label: {
+                Label("事项记录", systemImage: "list.bullet.rectangle")
+            }
+        }
         .padding(.trailing, 22)
         .padding(.bottom, 18)
-        .accessibilityLabel("拍照记录")
-        .accessibilityHint("打开相机拍一张确认照片")
+        .accessibilityLabel("随手拍")
+        .accessibilityHint("轻点随手拍；长按可选择事项记录")
     }
 }

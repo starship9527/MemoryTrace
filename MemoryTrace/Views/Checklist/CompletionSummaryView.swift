@@ -101,6 +101,7 @@ struct CompletionSummaryView: View {
     let info: CompletionSummaryInfo
 
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
     @State private var shareImage: UIImage?
 
     var body: some View {
@@ -126,7 +127,7 @@ struct CompletionSummaryView: View {
                         // 摘要卡片属于内容层：分享按钮用普通实心强调样式，不用玻璃
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
-                        .tint(.blue)
+                        .tint(Color(hex: accentHex))
                     }
                 }
                 .padding(.horizontal, 20)

@@ -1,50 +1,54 @@
 import SwiftUI
 import SwiftData
+import UIKit
 
-/// 清单页的一次拍照目标（事项 + 所属清单）
-struct CaptureTarget: Identifiable {
-    let item: ChecklistItem
-    let checklist: Checklist
-    var id: UUID { item.id }
-}
-
-private enum ChecklistCaptureMode: Identifiable {
-    case item(CaptureTarget)
-    case free
-
-    var id: String {
-        switch self {
-        case .item(let target): return target.id.uuidString
-        case .free: return "free"
-        }
-    }
-}
-
-/// 清单页：顶部清单选择器、今日进度、逐项拍照确认；全部完成后右下浮出「全部确认」
+/// 清单页：顶部清单选择器（末尾带「＋」新建）、内容整页左右滑动切换清单、逐项拍照确认。
+/// 右下角按钮跟随当前清单状态：未全部确认 → 清单强调色（默认黄）相机，一口气连续拍完整套清单；
+/// 全部确认 → 绿色「全部完成」，点击在原界面上放一轮烟花并弹出完成摘要。
 struct ChecklistView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \Checklist.sortOrder) private var checklists: [Checklist]
     @Query(sort: \ChecklistItem.sortOrder) private var allItems: [ChecklistItem]
     @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
     @Query private var completions: [ChecklistCompletion]
 
-    @State private var selectedId: UUID?
-    @State private var captureMode: ChecklistCaptureMode?
-    @State private var summaryInfo: CompletionSummaryInfo?
+    @AppStorage(AppSettings.checklistAccentKey) private var checklistHex = ThemePalette.defaultChecklistHex
 
-    private var currentChecklist: Checklist? {
-        if let selectedId, let match = checklists.first(where: { $0.id == selectedId }) {
-            return match
+    @State private var selectedId: UUID?
+    @State private var captureRequest: ChecklistCaptureRequest?
+    @State private var summaryInfo: CompletionSummaryInfo?
+    @State private var showAddSheet = false
+    @State private var addingChecklist = false
+    @State private var showFireworks = false
+    @State private var fireworksKey = UUID()
+    @State private var fireworksTask: Task<Void, Never>?
+
+    private var checklistAccent: Color { Color(hex: checklistHex) }
+    private var checklistAccentText: Color { Color.accentText(hex: checklistHex, scheme: colorScheme) }
+
+    private var effectiveSelectedId: UUID? {
+        if let selectedId, checklists.contains(where: { $0.id == selectedId }) {
+            return selectedId
         }
-        return checklists.first
+        return checklists.first?.id
     }
 
-    private var currentItems: [ChecklistItem] {
-        guard let currentChecklist else { return [] }
-        return allItems
-            .filter { $0.checklistId == currentChecklist.id }
-            .sorted { $0.sortOrder < $1.sortOrder }
+    private var currentChecklist: Checklist? {
+        guard let id = effectiveSelectedId else { return nil }
+        return checklists.first { $0.id == id }
+    }
+
+    private var selectionBinding: Binding<UUID?> {
+        Binding(
+            get: { effectiveSelectedId },
+            set: { newValue in
+                if let newValue {
+                    selectedId = newValue
+                }
+            }
+        )
     }
 
     var body: some View {
@@ -56,23 +60,22 @@ struct ChecklistView: View {
                 if checklists.isEmpty {
                     emptyChecklists
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            header
-                            selectorRow
-                            if let checklist = currentChecklist {
-                                progressHeader(checklist)
-                                itemList(checklist)
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 12)
-                        .padding(.bottom, 130)
+                    VStack(alignment: .leading, spacing: 12) {
+                        header
+                            .padding(.horizontal, 20)
+                            .padding(.top, 12)
+                        selectorRow
+                        pager
                     }
 
-                    if let checklist = currentChecklist, shouldShowCompleteButton(checklist) {
-                        completeAllButton(checklist)
-                    }
+                    bottomAction
+                }
+
+                if showFireworks {
+                    FireworksView(accent: checklistAccent) { }
+                        .id(fireworksKey)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -82,16 +85,30 @@ struct ChecklistView: View {
             .onChange(of: router.focusChecklistId) { _, _ in
                 applyPendingFocus()
             }
-            .fullScreenCover(item: $captureMode) { mode in
-                switch mode {
-                case .item(let target):
-                    ChecklistCaptureView(target: target)
-                case .free:
-                    ChecklistCaptureView(target: nil)
+            .onChange(of: checklists.count) { _, _ in
+                if let selectedId, !checklists.contains(where: { $0.id == selectedId }) {
+                    self.selectedId = checklists.first?.id
                 }
+            }
+            .onDisappear {
+                fireworksTask?.cancel()
+            }
+            .fullScreenCover(item: $captureRequest) { request in
+                ChecklistCaptureFlow(checklistId: request.checklistId, startItemId: request.itemId)
             }
             .sheet(item: $summaryInfo) { info in
                 CompletionSummaryView(info: info)
+            }
+            .sheet(isPresented: $showAddSheet, onDismiss: {
+                guard addingChecklist else { return }
+                addingChecklist = false
+                if let newest = checklists.last {
+                    withAnimation(.snappy) {
+                        selectedId = newest.id
+                    }
+                }
+            }) {
+                ChecklistEditorView(checklist: nil)
             }
         }
     }
@@ -99,7 +116,7 @@ struct ChecklistView: View {
     // MARK: - 顶部
 
     private var header: some View {
-        PageTitle(title: "清单", subtitle: "每天自动重置，逐项拍照打勾")
+        PageTitle(title: "清单", subtitle: "每天自动重置，整套连续拍完就是全部完成")
     }
 
     private var selectorRow: some View {
@@ -114,15 +131,15 @@ struct ChecklistView: View {
                         }
                     } label: {
                         HStack(spacing: 6) {
-                            Text(checklist.emoji.isEmpty ? "📋" : checklist.emoji)
+                            Text(displayEmoji(checklist.emoji, name: checklist.name, fallback: "📋"))
                             Text(checklist.name)
                         }
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .foregroundStyle(isSelected ? Color.contrastingText(on: checklistHex) : Color.primary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                         .background(
-                            isSelected ? Color(hex: checklist.colorHex) : Color(.secondarySystemGroupedBackground),
+                            isSelected ? checklistAccent : Color(.secondarySystemGroupedBackground),
                             in: Capsule()
                         )
                         .overlay(
@@ -133,17 +150,58 @@ struct ChecklistView: View {
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
+
+                Button {
+                    Haptics.impact(.light)
+                    addingChecklist = true
+                    showAddSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(checklistAccentText)
+                        .frame(width: 34, height: 34)
+                        .background(Color(.secondarySystemGroupedBackground), in: Circle())
+                        .overlay(
+                            Circle().stroke(Color(.separator).opacity(0.6), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新增清单")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 2)
         }
-        .padding(.horizontal, -20)
+    }
+
+    // MARK: - 分页内容
+
+    private var pager: some View {
+        TabView(selection: selectionBinding) {
+            ForEach(checklists) { checklist in
+                checklistPage(checklist)
+                    .tag(Optional(checklist.id))
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+    }
+
+    private func checklistPage(_ checklist: Checklist) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                progressHeader(checklist)
+                itemList(checklist)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+            .padding(.bottom, 130)
+        }
+        .scrollIndicators(.hidden)
     }
 
     // MARK: - 进度
 
     private func progressHeader(_ checklist: Checklist) -> some View {
-        let items = currentItems
+        let items = orderedItems(for: checklist)
         let done = Queries.confirmedCount(for: checklist, items: items, confirmations: allConfirmations)
         let total = items.count
         let existing = Queries.completion(for: checklist.id, on: Date(), in: completions)
@@ -163,7 +221,7 @@ struct ChecklistView: View {
                 }
             }
             ProgressView(value: total == 0 ? 0 : Double(done) / Double(total))
-                .tint(existing == nil ? Color.blue : Color.green)
+                .tint(existing == nil ? checklistAccent : Color.green)
         }
         .padding(16)
         .cardBackground(cornerRadius: 20)
@@ -172,13 +230,13 @@ struct ChecklistView: View {
     // MARK: - 事项列表
 
     private func itemList(_ checklist: Checklist) -> some View {
-        let items = currentItems
+        let items = orderedItems(for: checklist)
         return Group {
             if items.isEmpty {
                 EmptyStateView(
                     systemImage: "checklist",
                     title: "这个清单还没有事项",
-                    message: "到「设置 → 清单管理」里给「\(checklist.name)」添加事项吧。"
+                    message: "到「设置 → 检查清单管理」里给「\(checklist.name)」添加事项吧。"
                 )
                 .cardBackground(cornerRadius: 20)
             } else {
@@ -196,7 +254,7 @@ struct ChecklistView: View {
         let statusText = record == nil ? "未确认" : "已确认"
         return Button {
             Haptics.impact(.light)
-            captureMode = .item(CaptureTarget(item: item, checklist: checklist))
+            captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
         } label: {
             HStack(spacing: 14) {
                 thumbnail(for: item, record: record)
@@ -225,10 +283,10 @@ struct ChecklistView: View {
                 } else {
                     Text("拍照确认")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(checklistAccentText)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .background(Color.blue.opacity(0.12), in: Capsule())
+                        .background(checklistAccent.opacity(0.18), in: Capsule())
                 }
             }
             .padding(12)
@@ -248,34 +306,57 @@ struct ChecklistView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(Color(.tertiarySystemFill))
-                if !item.emoji.isEmpty {
-                    Text(item.emoji)
-                        .font(.title3)
-                } else {
-                    Image(systemName: "camera")
-                        .font(.system(size: 18, weight: .regular))
-                        .foregroundStyle(.tertiary)
-                }
+                Text(displayEmoji(item.emoji, name: item.name, fallback: "📌"))
+                    .font(.title3)
             }
             .frame(width: 56, height: 56)
         }
     }
 
-    // MARK: - 全部确认
+    // MARK: - 右下角按钮：未完成 → 连续拍照；已完成 → 全部完成
 
-    private func shouldShowCompleteButton(_ checklist: Checklist) -> Bool {
-        let items = currentItems
-        guard !items.isEmpty else { return false }
-        let done = Queries.confirmedCount(for: checklist, items: items, confirmations: allConfirmations)
-        guard done == items.count else { return false }
-        return Queries.completion(for: checklist.id, on: Date(), in: completions) == nil
+    @ViewBuilder
+    private var bottomAction: some View {
+        if let checklist = currentChecklist {
+            let items = orderedItems(for: checklist)
+            let done = Queries.confirmedCount(for: checklist, items: items, confirmations: allConfirmations)
+            let total = items.count
+            if total > 0 {
+                if done == total {
+                    completeButton(checklist)
+                } else {
+                    captureFAB(checklist)
+                }
+            }
+        }
     }
 
-    private func completeAllButton(_ checklist: Checklist) -> some View {
+    private func captureFAB(_ checklist: Checklist) -> some View {
+        Button {
+            Haptics.impact(.light)
+            captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: nil)
+        } label: {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 23, weight: .semibold))
+                .foregroundStyle(Color.contrastingText(on: checklistHex))
+                .frame(width: 62, height: 62)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.tint(checklistAccent).interactive(), in: Circle())
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        .padding(.trailing, 22)
+        .padding(.bottom, 18)
+        .accessibilityLabel("连续拍照确认「\(checklist.name)」")
+        .accessibilityHint("从头到尾拍完整套清单的未确认事项")
+        .transition(.scale.combined(with: .opacity))
+    }
+
+    private func completeButton(_ checklist: Checklist) -> some View {
         Button {
             completeAll(checklist)
         } label: {
-            Label("全部确认", systemImage: "checkmark.seal.fill")
+            Label("全部完成", systemImage: "checkmark.seal.fill")
                 .font(.headline)
                 .padding(.vertical, 4)
         }
@@ -285,43 +366,62 @@ struct ChecklistView: View {
         .tint(.green)
         .padding(.trailing, 20)
         .padding(.bottom, 16)
-        .accessibilityLabel("全部确认，完成\(checklist.name)")
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .accessibilityLabel("全部完成，完成\(checklist.name)")
+        .accessibilityHint("在原界面上放一轮烟花并弹出完成摘要")
+        .transition(.scale.combined(with: .opacity))
     }
 
     private func completeAll(_ checklist: Checklist) {
+        let items = orderedItems(for: checklist)
+        guard !items.isEmpty else { return }
         let now = Date()
         let day = Calendar.current.startOfDay(for: now)
 
-        let completion = ChecklistCompletion(
-            checklistId: checklist.id,
-            checklistName: checklist.name,
-            day: day,
-            completedAt: now
-        )
-        modelContext.insert(completion)
-        try? modelContext.save()
+        if Queries.completion(for: checklist.id, on: now, in: completions) == nil {
+            let completion = ChecklistCompletion(
+                checklistId: checklist.id,
+                checklistName: checklist.name,
+                day: day,
+                completedAt: now
+            )
+            modelContext.insert(completion)
+            try? modelContext.save()
+        }
         Haptics.success()
 
-        let entries: [CompletionSummaryInfo.Entry] = currentItems.map { item in
+        let entries: [CompletionSummaryInfo.Entry] = items.map { item in
             let record = Queries.todayConfirmation(for: item, in: allConfirmations)
             return CompletionSummaryInfo.Entry(
                 id: item.id,
                 name: item.name,
-                emoji: item.emoji,
+                emoji: displayEmoji(item.emoji, name: item.name, fallback: "📌"),
                 photoFileName: record?.photoFileName,
                 completedAt: record?.capturedAt
             )
         }
-        withAnimation(.snappy) {
-            summaryInfo = CompletionSummaryInfo(
-                checklistId: checklist.id,
-                checklistName: checklist.name,
-                checklistEmoji: checklist.emoji,
-                checklistColorHex: checklist.colorHex,
-                completedAt: now,
-                entries: entries
-            )
+        let info = CompletionSummaryInfo(
+            checklistId: checklist.id,
+            checklistName: checklist.name,
+            checklistEmoji: checklist.emoji,
+            checklistColorHex: checklist.colorHex,
+            completedAt: now,
+            entries: entries
+        )
+
+        fireworksTask?.cancel()
+        if UIAccessibility.isReduceMotionEnabled {
+            summaryInfo = info
+            return
+        }
+        fireworksKey = UUID()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showFireworks = true
+        }
+        fireworksTask = Task {
+            try? await Task.sleep(nanoseconds: 1_950_000_000)
+            guard !Task.isCancelled else { return }
+            showFireworks = false
+            summaryInfo = info
         }
     }
 
@@ -332,10 +432,14 @@ struct ChecklistView: View {
             EmptyStateView(
                 systemImage: "checklist",
                 title: "还没有清单",
-                message: "到「设置 → 清单管理」里创建一套清单，比如「出门清单」「睡前清单」。"
+                message: "新建一套清单，比如「出门清单」「睡前清单」，再给它添加要确认的事项。"
             )
-            Button("去设置创建") {
-                router.selectedTab = .settings
+            Button {
+                Haptics.impact(.light)
+                addingChecklist = true
+                showAddSheet = true
+            } label: {
+                Label("新建清单", systemImage: "plus")
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -343,6 +447,18 @@ struct ChecklistView: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 60)
+    }
+
+    // MARK: - 辅助
+
+    private func orderedItems(for checklist: Checklist) -> [ChecklistItem] {
+        allItems
+            .filter { $0.checklistId == checklist.id }
+            .sorted { $0.sortOrder < $1.sortOrder }
+    }
+
+    private func displayEmoji(_ emoji: String, name: String, fallback: String) -> String {
+        emoji.isEmpty ? EmojiMatcher.match(name, fallback: fallback) : emoji
     }
 
     private func applyPendingFocus() {

@@ -21,7 +21,7 @@ struct PresetManagementView: View {
                     editingPreset = preset
                 } label: {
                     HStack(spacing: 12) {
-                        Text(preset.emoji.isEmpty ? "•" : preset.emoji)
+                        Text(displayEmoji(for: preset))
                             .font(.title3)
                             .frame(width: 30)
                         Text(preset.name)
@@ -38,7 +38,7 @@ struct PresetManagementView: View {
             .onMove(perform: move)
             .onDelete(perform: delete)
         }
-        .navigationTitle("预设事项")
+        .navigationTitle("预设事项管理")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 EditButton()
@@ -60,6 +60,10 @@ struct PresetManagementView: View {
         }
     }
 
+    private func displayEmoji(for preset: PresetItem) -> String {
+        preset.emoji.isEmpty ? EmojiMatcher.match(preset.name, fallback: "📌") : preset.emoji
+    }
+
     private func move(from source: IndexSet, to destination: Int) {
         var array = presets
         array.move(fromOffsets: source, toOffset: destination)
@@ -77,7 +81,7 @@ struct PresetManagementView: View {
     }
 }
 
-/// 新增 / 编辑单个预设事项
+/// 新增 / 编辑单个预设事项（名称 + 自动匹配 / 面板挑选 emoji，不提供图标文字输入）
 struct PresetEditorView: View {
     let preset: PresetItem?
 
@@ -97,14 +101,11 @@ struct PresetEditorView: View {
                     TextField("例如：钥匙、窗户、药箱", text: $name)
                 }
                 Section {
-                    TextField("一个 emoji，例如 🔑", text: $emoji)
-                        .onChange(of: emoji) { _, newValue in
-                            if newValue.count > 2 {
-                                emoji = String(newValue.prefix(2))
-                            }
-                        }
+                    EmojiPickerField(name: $name, emoji: $emoji, fallback: "📌")
                 } header: {
-                    Text("图标（可选）")
+                    Text("图标")
+                } footer: {
+                    Text("输入名称会自动匹配最接近的图标；也可以点右侧图标自己选。")
                 }
                 if isEditing {
                     Section {
@@ -138,13 +139,14 @@ struct PresetEditorView: View {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return }
         let trimmedEmoji = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalEmoji = trimmedEmoji.isEmpty ? EmojiMatcher.match(trimmedName, fallback: "📌") : trimmedEmoji
 
         if let preset {
             preset.name = trimmedName
-            preset.emoji = trimmedEmoji
+            preset.emoji = finalEmoji
         } else {
             let nextOrder = (allPresets.map { $0.sortOrder }.max() ?? -1) + 1
-            modelContext.insert(PresetItem(name: trimmedName, emoji: trimmedEmoji, sortOrder: nextOrder))
+            modelContext.insert(PresetItem(name: trimmedName, emoji: finalEmoji, sortOrder: nextOrder))
         }
         try? modelContext.save()
         Haptics.impact(.light)

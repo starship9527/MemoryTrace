@@ -43,4 +43,7 @@ enum AppSettings {
     static let watermarkKey = "watermarkEnabled"
     static let reminderEnabledKey = "dailyReminderEnabled"
     static let reminderMinutesKey = "dailyReminderMinutes"
+    static let accentColorKey = "themeAccentColor"
+    static let checklistAccentKey = "themeChecklistAccentColor"
+    static let appearanceKey = "themeAppearance"
 }

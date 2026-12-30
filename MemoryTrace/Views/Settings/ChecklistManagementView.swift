@@ -1,15 +1,18 @@
 import SwiftUI
 import SwiftData
 
-/// 清单管理：清单列表（新增 / 删除 / 进入编辑）
+/// 检查清单管理：清单列表（新增 / 删除 / 进入编辑）
 struct ChecklistManagementView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Checklist.sortOrder) private var checklists: [Checklist]
     @Query private var allItems: [ChecklistItem]
+    @AppStorage(AppSettings.checklistAccentKey) private var checklistHex = ThemePalette.defaultChecklistHex
 
     @State private var showAddSheet = false
     @State private var pendingDelete: Checklist?
     @State private var showDeleteConfirm = false
+
+    private var checklistAccent: Color { Color(hex: checklistHex) }
 
     var body: some View {
         List {
@@ -24,10 +27,10 @@ struct ChecklistManagementView: View {
                     ChecklistEditView(checklist: checklist)
                 } label: {
                     HStack(spacing: 12) {
-                        Text(checklist.emoji.isEmpty ? "📋" : checklist.emoji)
+                        Text(displayEmoji(checklist.emoji, name: checklist.name, fallback: "📋"))
                             .font(.title3)
                             .frame(width: 36, height: 36)
-                            .background(Color(hex: checklist.colorHex).opacity(0.16), in: Circle())
+                            .background(checklistAccent.opacity(0.16), in: Circle())
                         VStack(alignment: .leading, spacing: 2) {
                             Text(checklist.name)
                                 .foregroundStyle(.primary)
@@ -47,7 +50,7 @@ struct ChecklistManagementView: View {
                 }
             }
         }
-        .navigationTitle("清单管理")
+        .navigationTitle("检查清单管理")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -73,6 +76,10 @@ struct ChecklistManagementView: View {
         }
     }
 
+    private func displayEmoji(_ emoji: String, name: String, fallback: String) -> String {
+        emoji.isEmpty ? EmojiMatcher.match(name, fallback: fallback) : emoji
+    }
+
     private func itemCount(for checklist: Checklist) -> Int {
         allItems.filter { $0.checklistId == checklist.id }.count
     }
@@ -89,7 +96,7 @@ struct ChecklistManagementView: View {
     }
 }
 
-/// 新增 / 编辑清单本身（名称、emoji、颜色）。新增时自动带三个常见事项，方便直接使用
+/// 新增 / 编辑清单本身（名称 + 图标）。新建清单不预置任何事项，也不选颜色（统一用主题里的清单强调色）
 struct ChecklistEditorView: View {
     let checklist: Checklist?
 
@@ -99,7 +106,6 @@ struct ChecklistEditorView: View {
 
     @State private var name: String = ""
     @State private var emoji: String = ""
-    @State private var colorHex: String = ChecklistPalette.colors[0].hex
 
     private var isEditing: Bool { checklist != nil }
 
@@ -110,39 +116,12 @@ struct ChecklistEditorView: View {
                     TextField("例如：出门清单、睡前清单", text: $name)
                 }
 
-                Section("图标（可选）") {
-                    TextField("一个 emoji，例如 🚪", text: $emoji)
-                        .onChange(of: emoji) { _, newValue in
-                            if newValue.count > 2 {
-                                emoji = String(newValue.prefix(2))
-                            }
-                        }
-                }
-
-                Section("颜色") {
-                    HStack(spacing: 16) {
-                        ForEach(ChecklistPalette.colors) { option in
-                            Button {
-                                colorHex = option.hex
-                                Haptics.impact(.light)
-                            } label: {
-                                Circle()
-                                    .fill(Color(hex: option.hex))
-                                    .frame(width: 32, height: 32)
-                                    .overlay {
-                                        if colorHex == option.hex {
-                                            Image(systemName: "checkmark")
-                                                .font(.caption.weight(.bold))
-                                                .foregroundStyle(.white)
-                                        }
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(option.name)
-                            .accessibilityAddTraits(colorHex == option.hex ? .isSelected : [])
-                        }
-                    }
-                    .padding(.vertical, 4)
+                Section {
+                    EmojiPickerField(name: $name, emoji: $emoji, fallback: "📋")
+                } header: {
+                    Text("图标")
+                } footer: {
+                    Text("输入名称会自动匹配最接近的图标；也可以点右侧图标自己选。新建的清单是空的，保存后到清单里添加事项。")
                 }
             }
             .navigationTitle(isEditing ? "编辑清单" : "新增清单")
@@ -160,7 +139,6 @@ struct ChecklistEditorView: View {
                 if let checklist {
                     name = checklist.name
                     emoji = checklist.emoji
-                    colorHex = checklist.colorHex
                 }
             }
         }
@@ -170,19 +148,20 @@ struct ChecklistEditorView: View {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return }
         let trimmedEmoji = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalEmoji = trimmedEmoji.isEmpty ? EmojiMatcher.match(trimmedName, fallback: "📋") : trimmedEmoji
 
         if let checklist {
             checklist.name = trimmedName
-            checklist.emoji = trimmedEmoji
-            checklist.colorHex = colorHex
+            checklist.emoji = finalEmoji
         } else {
             let nextOrder = (allChecklists.map { $0.sortOrder }.max() ?? -1) + 1
-            let newChecklist = Checklist(name: trimmedName, emoji: trimmedEmoji, colorHex: colorHex, sortOrder: nextOrder)
+            let newChecklist = Checklist(
+                name: trimmedName,
+                emoji: finalEmoji,
+                colorHex: ThemePalette.defaultChecklistHex,
+                sortOrder: nextOrder
+            )
             modelContext.insert(newChecklist)
-            let defaultItems = ["门锁", "窗户", "电源"]
-            for (index, itemName) in defaultItems.enumerated() {
-                modelContext.insert(ChecklistItem(checklistId: newChecklist.id, name: itemName, emoji: "", sortOrder: index))
-            }
         }
         try? modelContext.save()
         Haptics.success()

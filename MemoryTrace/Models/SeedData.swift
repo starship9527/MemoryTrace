@@ -35,7 +35,14 @@ enum SeedData {
                 let checklist = Checklist(name: entry.name, emoji: entry.emoji, colorHex: entry.colorHex, sortOrder: index)
                 context.insert(checklist)
                 for (itemIndex, itemName) in entry.items.enumerated() {
-                    context.insert(ChecklistItem(checklistId: checklist.id, name: itemName, emoji: "", sortOrder: itemIndex))
+                    context.insert(
+                        ChecklistItem(
+                            checklistId: checklist.id,
+                            name: itemName,
+                            emoji: EmojiMatcher.match(itemName, fallback: "📌"),
+                            sortOrder: itemIndex
+                        )
+                    )
                 }
             }
         }
