@@ -17,7 +17,7 @@ struct SwipeActionRow<Content: View>: View {
     let rowId: UUID
     @Binding var openID: UUID?
     let actions: [SwipeAction]
-    var onDraggingChange: ((Bool) -> Void)?
+    var onDraggingChange: ((Bool) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     @State private var offset: CGFloat = 0
