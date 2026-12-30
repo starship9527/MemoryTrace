@@ -26,7 +26,14 @@ struct PhotoThumbnail: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: fileName) {
-            image = PhotoStore.thumbnail(named: fileName, maxPixel: Int(size * 3))
+            let target = Int(size * 3)
+            let name = fileName
+            // 下采样在后台线程做，避免列表滚动时主线程同步解码卡顿
+            let decoded = await Task.detached(priority: .userInitiated) {
+                PhotoStore.thumbnail(named: name, maxPixel: target)
+            }.value
+            guard !Task.isCancelled else { return }
+            image = decoded
         }
     }
 }

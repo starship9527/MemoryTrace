@@ -30,6 +30,12 @@ struct PhotoViewer: View {
     @State private var baseOffset: CGSize = .zero
     @State private var showDeleteDialog = false
 
+    /// 同步预载照片：保证 present 第一帧就是照片本身，缩放转场不会先放大出一块黑屏
+    init(item: PhotoViewerItem) {
+        self.item = item
+        _image = State(initialValue: PhotoStore.image(named: item.fileName))
+    }
+
     private var magnify: some Gesture {
         MagnifyGesture()
             .onChanged { value in
@@ -118,9 +124,6 @@ struct PhotoViewer: View {
                 .shadow(color: .black.opacity(0.6), radius: 8, y: 1)
             }
         }
-        .task(id: item.fileName) {
-            image = PhotoStore.image(named: item.fileName)
-        }
         .confirmationDialog("删除这条确认记录？", isPresented: $showDeleteDialog, titleVisibility: .visible) {
             Button("删除", role: .destructive) { deleteRecord() }
             Button("取消", role: .cancel) { }
@@ -131,12 +134,18 @@ struct PhotoViewer: View {
 
     private func deleteRecord() {
         let targetId = item.id
+        let context = modelContext
 
-        if let all = try? modelContext.fetch(FetchDescriptor<Confirmation>()),
-           let record = all.first(where: { $0.id == targetId }) {
-            ConfirmationActions.delete(record, context: modelContext)
-        }
         Haptics.impact(.medium)
+        // 先关闭大图让缩放转场收回到缩略图，转场结束后再删数据；
+        // 否则来源被立刻移除，返回动画会失去目标（可能闪烁或卡住）
         dismiss()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            if let all = try? context.fetch(FetchDescriptor<Confirmation>()),
+               let record = all.first(where: { $0.id == targetId }) {
+                ConfirmationActions.delete(record, context: context)
+            }
+        }
     }
 }

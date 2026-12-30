@@ -18,8 +18,6 @@ struct SwipeActionRow<Content: View>: View {
     let rowId: UUID
     @Binding var openID: UUID?
     let actions: [SwipeAction]
-    /// 轻点内容时回调，附带点击位置（内容自身的本地坐标，未滑动时即行内坐标）
-    var onTap: ((CGPoint) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     @State private var offset: CGFloat = 0
@@ -85,8 +83,8 @@ struct SwipeActionRow<Content: View>: View {
 
     private var tap: some Gesture {
         SpatialTapGesture()
-            .onEnded { value in
-                handleTap(at: value.location)
+            .onEnded { _ in
+                handleTap()
             }
     }
 
@@ -131,16 +129,13 @@ struct SwipeActionRow<Content: View>: View {
         openID = shouldClose ? nil : rowId
     }
 
-    private func handleTap(at location: CGPoint) {
-        // 有行处于展开状态时，轻点只负责收起，不触发其他动作
-        if openID != nil {
-            withAnimation(.easeOut(duration: 0.22)) {
-                offset = 0
-            }
-            openID = nil
-            return
+    /// 有行处于展开状态时，轻点只负责收起；未展开时轻点交给行内容自身的点击手势处理
+    private func handleTap() {
+        guard openID != nil else { return }
+        withAnimation(.easeOut(duration: 0.22)) {
+            offset = 0
         }
-        onTap?(location)
+        openID = nil
     }
 
     var body: some View {

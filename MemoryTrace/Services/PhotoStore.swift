@@ -4,6 +4,9 @@ import ImageIO
 /// 照片文件存储：原图放在 Documents/Photos/，数据库只记文件名
 enum PhotoStore {
     private static let thumbnailCache = NSCache<NSString, UIImage>()
+    /// 记录实际使用过的缩略图尺寸，删除照片时一并清掉对应缓存 key
+    private static let cacheLock = NSLock()
+    private static var cachedPixelSizes: Set<Int> = []
 
     static var directory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -33,12 +36,16 @@ enum PhotoStore {
         UIImage(contentsOfFile: url(for: fileName).path)
     }
 
-    /// 缩略图：用 ImageIO 下采样，避免把整张原图读进内存
+    /// 缩略图：用 ImageIO 下采样，避免把整张原图读进内存（线程安全，可在后台线程调用）
     static func thumbnail(named fileName: String, maxPixel: Int = 240) -> UIImage? {
         let key = "\(fileName)-\(maxPixel)" as NSString
+        cacheLock.lock()
         if let cached = thumbnailCache.object(forKey: key) {
+            cacheLock.unlock()
             return cached
         }
+        cachedPixelSizes.insert(maxPixel)
+        cacheLock.unlock()
         let fileURL = url(for: fileName)
         guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
@@ -55,6 +62,12 @@ enum PhotoStore {
 
     static func delete(_ fileName: String) {
         try? FileManager.default.removeItem(at: url(for: fileName))
+        cacheLock.lock()
+        let sizes = cachedPixelSizes
+        cacheLock.unlock()
+        for size in sizes {
+            thumbnailCache.removeObject(forKey: "\(fileName)-\(size)" as NSString)
+        }
         thumbnailCache.removeObject(forKey: "\(fileName)-240" as NSString)
     }
 

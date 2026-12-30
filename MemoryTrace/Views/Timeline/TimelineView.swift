@@ -69,6 +69,16 @@ struct TimelinePageView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: searchText) { _, _ in
+                // 搜索筛选掉展开中的行时先收起，避免筛选恢复后该行带着展开状态重新出现
+                openRecordId = nil
+            }
+            .onChange(of: selectedDate) { _, _ in
+                openRecordId = nil
+            }
+            .onDisappear {
+                openRecordId = nil
+            }
             .fullScreenCover(item: $viewingItem) { item in
                 PhotoViewer(item: item)
                     .navigationTransition(.zoom(sourceID: item.id, in: photoNamespace))

@@ -267,13 +267,7 @@ struct ChecklistView: View {
                             Haptics.impact(.medium)
                             ConfirmationActions.resetTodayConfirmation(for: item, context: modelContext)
                         }
-                    ],
-                    onTap: { location in
-                        // 已完成事项只有点缩略图才看大图；点文字 / 空白区域不做任何事（需先左滑重置后才能重新拍照）
-                        guard isThumbnailTap(location) else { return }
-                        Haptics.impact(.light)
-                        viewingItem = PhotoViewerItem(from: record)
-                    }
+                    ]
                 ) {
                     itemRowContent(item, record: record)
                         .accessibilityElement(children: .combine)
@@ -296,11 +290,6 @@ struct ChecklistView: View {
                 .accessibilityHint("轻点拍照确认")
             }
         }
-    }
-
-    /// 判断轻点位置是否落在左侧缩略图上（行内坐标：左内边距 12 + 缩略图 56×56）
-    private func isThumbnailTap(_ location: CGPoint) -> Bool {
-        location.x >= 6 && location.x <= 76 && location.y >= 6 && location.y <= 84
     }
 
     /// 事项行内容（纯展示，点击与滑动统一交给外层处理，避免滑动时误触发点击）
@@ -347,8 +336,15 @@ struct ChecklistView: View {
     private func thumbnail(for item: ChecklistItem, record: Confirmation?) -> some View {
         if let record {
             // 带右上角放大示意小图标，提示可点看大图；作为缩放转场的起点
+            // 已完成事项只有点缩略图才看大图；行展开时禁用点击，让整行点击只负责收起
             RecordPhotoThumbnail(fileName: record.photoFileName, size: 56, cornerRadius: 14)
                 .matchedTransitionSource(id: record.id, in: photoNamespace)
+                .allowsHitTesting(openItemId == nil)
+                .onTapGesture {
+                    guard openItemId == nil else { return }
+                    Haptics.impact(.light)
+                    viewingItem = PhotoViewerItem(from: record)
+                }
         } else {
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

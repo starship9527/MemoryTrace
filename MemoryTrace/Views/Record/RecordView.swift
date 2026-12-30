@@ -45,6 +45,9 @@ struct RecordView: View {
                 captureButton
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onDisappear {
+                openRecordId = nil
+            }
             .fullScreenCover(item: $captureMode) { mode in
                 RecordCaptureFlow(initialMode: mode)
             }
