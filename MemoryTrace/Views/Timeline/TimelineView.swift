@@ -3,7 +3,6 @@ import SwiftData
 
 /// 动态页：统计、月历、所选日期的完成卡片与确认记录（倒序，可搜索）
 struct TimelinePageView: View {
-    @Environment(AppRouter.self) private var router
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
     @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
@@ -150,31 +149,19 @@ struct TimelinePageView: View {
     }
 
     private func completionCard(_ completion: ChecklistCompletion) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.seal.fill")
-                    .font(.title3)
-                    .foregroundStyle(.green)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(completion.checklistName) 完成于 \(Fmt.time.string(from: completion.completedAt))")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text("清单全部确认")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.seal.fill")
+                .font(.title3)
+                .foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(completion.checklistName) 完成于 \(Fmt.time.string(from: completion.completedAt))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("清单全部确认")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-
-            Button {
-                router.focusChecklistId = completion.checklistId
-                router.selectedTab = .checklist
-            } label: {
-                Label("再次拍照确认", systemImage: "camera")
-                    .font(.subheadline.weight(.medium))
-            }
-            .buttonStyle(.bordered)
-            .tint(accent)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
@@ -186,7 +173,7 @@ struct TimelinePageView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(Color.green.opacity(0.25), lineWidth: 1)
         )
-        .accessibilityElement(children: .contain)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - 所选日期的确认记录
@@ -269,39 +256,41 @@ struct TimelinePageView: View {
                 }
             ]
         ) {
-            Button {
-                if openRecordId == record.id {
-                    openRecordId = nil
-                    return
-                }
-                viewingItem = PhotoViewerItem(from: record)
-            } label: {
-                HStack(spacing: 14) {
-                    PhotoThumbnail(fileName: record.photoFileName, size: 54, cornerRadius: 13)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(record.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(Fmt.time.string(from: record.capturedAt))
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.secondary)
+            HStack(spacing: 14) {
+                // 只有点缩略图才打开大图；点旁边空白不响应。行展开时让整行点击只负责收起
+                RecordPhotoThumbnail(fileName: record.photoFileName, size: 54, cornerRadius: 13)
+                    .allowsHitTesting(openRecordId == nil)
+                    .onTapGesture {
+                        guard openRecordId == nil else { return }
+                        viewingItem = PhotoViewerItem(from: record)
                     }
 
-                    Spacer(minLength: 0)
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(Fmt.time.string(from: record.capturedAt))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
-                .padding(12)
-                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .cardBackground(cornerRadius: 18)
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            .buttonStyle(.plain)
+            .padding(12)
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .cardBackground(cornerRadius: 18)
+            .accessibilityElement(children: .combine)
             .accessibilityLabel("\(record.title)，\(Fmt.time.string(from: record.capturedAt))")
-            .accessibilityHint("轻点全屏查看照片；左滑可重命名或删除")
+            .accessibilityHint("轻点图片全屏查看；左滑可重命名或删除")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                viewingItem = PhotoViewerItem(from: record)
+            }
         }
     }
 

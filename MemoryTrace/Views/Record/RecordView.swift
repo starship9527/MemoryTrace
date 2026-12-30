@@ -189,39 +189,41 @@ struct RecordView: View {
                 }
             ]
         ) {
-            Button {
-                if openRecordId == record.id {
-                    openRecordId = nil
-                    return
-                }
-                viewingItem = PhotoViewerItem(from: record)
-            } label: {
-                HStack(spacing: 14) {
-                    PhotoThumbnail(fileName: record.photoFileName, size: 58, cornerRadius: 14)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(record.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(Fmt.time.string(from: record.capturedAt))
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.secondary)
+            HStack(spacing: 14) {
+                // 只有点缩略图才打开大图；点旁边空白不响应。行展开时让整行点击只负责收起
+                RecordPhotoThumbnail(fileName: record.photoFileName, size: 58, cornerRadius: 14)
+                    .allowsHitTesting(openRecordId == nil)
+                    .onTapGesture {
+                        guard openRecordId == nil else { return }
+                        viewingItem = PhotoViewerItem(from: record)
                     }
 
-                    Spacer(minLength: 0)
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(Fmt.time.string(from: record.capturedAt))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
-                .padding(12)
-                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .cardBackground(cornerRadius: 18)
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            .buttonStyle(.plain)
+            .padding(12)
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .cardBackground(cornerRadius: 18)
+            .accessibilityElement(children: .combine)
             .accessibilityLabel("\(record.title)，\(Fmt.time.string(from: record.capturedAt))")
-            .accessibilityHint("轻点全屏查看照片；左滑可重命名或删除")
+            .accessibilityHint("轻点图片全屏查看；左滑可重命名或删除")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                viewingItem = PhotoViewerItem(from: record)
+            }
         }
     }
 

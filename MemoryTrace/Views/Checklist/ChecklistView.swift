@@ -127,6 +127,9 @@ struct ChecklistView: View {
             HStack(spacing: 10) {
                 ForEach(checklists) { checklist in
                     let isSelected = currentChecklist?.id == checklist.id
+                    let items = orderedItems(for: checklist)
+                    let done = Queries.confirmedCount(for: checklist, items: items, confirmations: allConfirmations)
+                    let finished = !items.isEmpty && done == items.count
                     Button {
                         Haptics.impact(.light)
                         withAnimation(.snappy) {
@@ -138,16 +141,27 @@ struct ChecklistView: View {
                             Text(checklist.name)
                         }
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(isSelected ? Color.contrastingText(on: checklistHex) : Color.primary)
+                        .foregroundStyle(
+                            isSelected
+                                ? (finished ? Color.white : Color.contrastingText(on: checklistHex))
+                                : (finished ? Color.green : Color.primary)
+                        )
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                         .background(
-                            isSelected ? checklistAccent : Color(.secondarySystemGroupedBackground),
+                            isSelected
+                                ? (finished ? Color.green : checklistAccent)
+                                : (finished ? Color.green.opacity(0.15) : Color(.secondarySystemGroupedBackground)),
                             in: Capsule()
                         )
                         .overlay(
                             Capsule()
-                                .stroke(isSelected ? Color.clear : Color(.separator).opacity(0.6), lineWidth: 1)
+                                .stroke(
+                                    isSelected
+                                        ? Color.clear
+                                        : (finished ? Color.green.opacity(0.55) : Color(.separator).opacity(0.6)),
+                                    lineWidth: 1
+                                )
                         )
                     }
                     .buttonStyle(.plain)
@@ -191,16 +205,24 @@ struct ChecklistView: View {
     }
 
     private func checklistPage(_ checklist: Checklist) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                progressHeader(checklist)
+        VStack(spacing: 12) {
+            progressHeader(checklist)
+                .padding(.horizontal, 20)
+                .padding(.top, 4)
+
+            // 事项放进独立上下滚动区：事项再多也不会占满整页，底部始终留出空白方便左右滑动切清单
+            ScrollView(.vertical, showsIndicators: false) {
                 itemList(checklist)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 2)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 4)
-            .padding(.bottom, 130)
+            .scrollIndicators(.hidden)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            Color.clear
+                .frame(height: 150)
         }
-        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     // MARK: - 进度
@@ -209,15 +231,17 @@ struct ChecklistView: View {
         let items = orderedItems(for: checklist)
         let done = Queries.confirmedCount(for: checklist, items: items, confirmations: allConfirmations)
         let total = items.count
+        let allDone = total > 0 && done == total
         let existing = Queries.completion(for: checklist.id, on: Date(), in: completions)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("\(done)/\(total)")
                     .font(.system(.title, design: .rounded, weight: .bold).monospacedDigit())
+                    .foregroundStyle(allDone ? Color.green : Color.primary)
                 Text("已完成")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(allDone ? Color.green : Color.secondary)
                 Spacer()
                 if let existing {
                     Text("✓ 完成于 \(Fmt.time.string(from: existing.completedAt))")
@@ -226,7 +250,7 @@ struct ChecklistView: View {
                 }
             }
             ProgressView(value: total == 0 ? 0 : Double(done) / Double(total))
-                .tint(existing == nil ? checklistAccent : Color.green)
+                .tint((allDone || existing != nil) ? Color.green : checklistAccent)
         }
         .padding(16)
         .cardBackground(cornerRadius: 20)
@@ -258,7 +282,7 @@ struct ChecklistView: View {
         let record = Queries.todayConfirmation(for: item, in: allConfirmations)
         return Group {
             if record != nil {
-                // 已完成事项：左滑露出「重置」，继续大幅左滑松手直接重置回未拍照
+                // 已完成事项：两段式左滑 —— 第一下滑出「重置」，再向左滑一下触发重置
                 SwipeActionRow(
                     rowId: item.id,
                     openID: $openItemId,
@@ -270,66 +294,70 @@ struct ChecklistView: View {
                     ],
                     onDraggingChange: { active in
                         rowSwipeActive = active
+                    },
+                    onTap: { _ in
+                        Haptics.impact(.light)
+                        captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
                     }
                 ) {
-                    itemRowButton(item, checklist: checklist, record: record)
+                    itemRowContent(item, record: record)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(item.name)，已确认")
+                        .accessibilityHint("轻点重新拍照确认；左滑可重置为未拍照")
+                        .accessibilityAddTraits(.isButton)
                 }
             } else {
-                itemRowButton(item, checklist: checklist, record: nil)
+                Button {
+                    Haptics.impact(.light)
+                    captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
+                } label: {
+                    itemRowContent(item, record: nil)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(item.name)，未确认")
+                .accessibilityHint("轻点拍照确认")
             }
         }
     }
 
-    private func itemRowButton(_ item: ChecklistItem, checklist: Checklist, record: Confirmation?) -> some View {
-        let statusText = record == nil ? "未确认" : "已确认"
-        return Button {
-            if openItemId == item.id {
-                openItemId = nil
-                return
-            }
-            Haptics.impact(.light)
-            captureRequest = ChecklistCaptureRequest(checklistId: checklist.id, itemId: item.id)
-        } label: {
-            HStack(spacing: 14) {
-                thumbnail(for: item, record: record)
+    /// 事项行内容（纯展示，点击与滑动统一交给外层处理，避免滑动时误触发点击）
+    private func itemRowContent(_ item: ChecklistItem, record: Confirmation?) -> some View {
+        HStack(spacing: 14) {
+            thumbnail(for: item, record: record)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.name)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                    if let record {
-                        Text("已确认 \(Fmt.time.string(from: record.capturedAt))")
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.green)
-                    } else {
-                        Text("待确认")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                if record != nil {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+                if let record {
+                    Text("已确认 \(Fmt.time.string(from: record.capturedAt))")
+                        .font(.footnote.monospacedDigit())
                         .foregroundStyle(.green)
                 } else {
-                    Text("拍照确认")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(checklistAccentText)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(checklistAccent.opacity(0.18), in: Capsule())
+                    Text("待确认")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(12)
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .cardBackground(cornerRadius: 18)
+
+            Spacer(minLength: 0)
+
+            if record != nil {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.green)
+            } else {
+                Text("拍照确认")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(checklistAccentText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(checklistAccent.opacity(0.18), in: Capsule())
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(item.name)，\(statusText)")
-        .accessibilityHint(record == nil ? "轻点拍照确认" : "轻点重新拍照确认；左滑可重置为未拍照")
+        .padding(12)
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .cardBackground(cornerRadius: 18)
     }
 
     @ViewBuilder

@@ -31,6 +31,26 @@ struct PhotoThumbnail: View {
     }
 }
 
+/// 记录条目里的照片缩略图：右上角带一个小的「放大查看」图标作点击示意
+struct RecordPhotoThumbnail: View {
+    let fileName: String
+    var size: CGFloat = 56
+    var cornerRadius: CGFloat = 14
+
+    var body: some View {
+        PhotoThumbnail(fileName: fileName, size: size, cornerRadius: cornerRadius)
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 8, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .frame(width: 18, height: 18)
+                    .background(Color.black.opacity(0.45), in: Circle())
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
 /// 空状态：图标 + 标题 + 说明
 struct EmptyStateView: View {
     let systemImage: String
