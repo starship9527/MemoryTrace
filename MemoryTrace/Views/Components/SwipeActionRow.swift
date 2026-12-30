@@ -105,6 +105,10 @@ struct SwipeActionRow<Content: View>: View {
                 }
             }
         }
+        .onDisappear {
+            // 行被移除（删除 / 重置 / 切换清单）时兜底复位拖动标记
+            onDraggingChange?(false)
+        }
     }
 
     private var actionButtons: some View {
