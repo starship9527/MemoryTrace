@@ -8,6 +8,7 @@ struct PhotoThumbnail: View {
     var cornerRadius: CGFloat = 14
 
     @State private var image: UIImage?
+    @State private var isMissing = false
 
     var body: some View {
         ZStack {
@@ -16,6 +17,20 @@ struct PhotoThumbnail: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: size, height: size)
+            } else if isMissing {
+                // 照片文件找不到时明确提示，不自动删除记录
+                Color(.tertiarySystemFill)
+                VStack(spacing: 2) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: size * 0.22))
+                        .foregroundStyle(.orange)
+                    Text("照片缺失")
+                        .font(.system(size: max(8, size * 0.15), weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                .padding(2)
             } else {
                 Color(.tertiarySystemFill)
                 Image(systemName: "photo")
@@ -25,7 +40,10 @@ struct PhotoThumbnail: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .accessibilityLabel(isMissing ? "照片文件缺失" : "照片")
         .task(id: fileName) {
+            image = nil
+            isMissing = false
             let target = Int(size * 3)
             let name = fileName
             // 下采样在后台线程做，避免列表滚动时主线程同步解码卡顿
@@ -33,7 +51,11 @@ struct PhotoThumbnail: View {
                 PhotoStore.thumbnail(named: name, maxPixel: target)
             }.value
             guard !Task.isCancelled else { return }
-            image = decoded
+            if let decoded {
+                image = decoded
+            } else {
+                isMissing = true
+            }
         }
     }
 }

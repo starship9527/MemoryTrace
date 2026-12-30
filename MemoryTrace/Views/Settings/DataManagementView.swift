@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// 设置 → 更多 → 数据管理（导出 / 恢复 / 清空），单独成页避免误触
 struct DataManagementView: View {
     @Environment(\.modelContext) private var modelContext
+    @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
 
     @State private var alertInfo: AlertInfo?
     @State private var exportURL: URL?
@@ -13,6 +14,11 @@ struct DataManagementView: View {
     @State private var pendingRestoreURL: URL?
     @State private var showRestoreConfirm = false
     @State private var showWipeConfirm = false
+    @State private var showCleanupMissingConfirm = false
+
+    private var missingRecords: [Confirmation] {
+        PhotoHealth.missingRecords(from: allConfirmations)
+    }
 
     var body: some View {
         List {
@@ -56,6 +62,100 @@ struct DataManagementView: View {
                 Text("数据管理")
             } footer: {
                 Text("导出内容为一个文件夹（backup.json + 全部照片），可通过隔空投送或「存储到文件」保存。恢复会覆盖当前全部数据，请谨慎操作。")
+            }
+
+            Section {
+                LabeledContent("照片缺失记录", value: "\(missingRecords.count) 条")
+
+                Button(role: .destructive) {
+                    showCleanupMissingConfirm = true
+                } label: {
+                    Label("清理缺失照片的记录", systemImage: "exclamationmark.triangle")
+                }
+                .disabled(missingRecords.isEmpty)
+                .confirmationDialog(
+                    "清理缺失照片的记录？",
+                    isPresented: $showCleanupMissingConfirm,
+                    titleVisibility: .visible
+                ) {
+                    Button("删除 \(missingRecords.count) 条缺图记录", role: .destructive) { performCleanupMissing() }
+                    Button("取消", role: .cancel) { }
+                } message: {
+                    Text("仅删除照片文件缺失的记录，其他记录不受影响；清单来源的记录删除后对应事项会回到未确认。")
+                }
+            } header: {
+                Text("照片完整性")
+            } footer: {
+                Text("App 启动时只会检查并提示照片缺失，不会自动删除任何记录。只有你在这里手动确认后才会清理缺图记录，文字、名称等内容仍会保留在其余记录中。")
+            }
+
+            Section {
+                diagnosticRow("Bundle ID", value: Bundle.main.bundleIdentifier ?? "未知")
+                diagnosticRow(
+                    "版本 / Build",
+                    value: "\(InstallFingerprintStore.currentVersion) (\(InstallFingerprintStore.currentBuild))"
+                )
+                if let snapshot = InstallFingerprintStore.latestSnapshot() {
+                    diagnosticRow(
+                        "本次启动记录",
+                        value: snapshot.isFirstRecorded ? "首次记录" : "第 \(snapshot.record.launchCount) 次启动"
+                    )
+                    diagnosticRow(
+                        "安装包容器 UUID（当前）",
+                        value: snapshot.record.current.bundleContainerId ?? "无法解析"
+                    )
+                    diagnosticRow(
+                        "安装包容器 UUID（上次不同安装）",
+                        value: snapshot.record.previous?.bundleContainerId ?? "无记录"
+                    )
+                    diagnosticRow(
+                        "数据容器 UUID（当前）",
+                        value: snapshot.record.current.dataContainerId ?? "无法解析"
+                    )
+                    diagnosticRow(
+                        "数据容器 UUID（上次不同安装）",
+                        value: snapshot.record.previous?.dataContainerId ?? "无记录"
+                    )
+                    diagnosticRow(
+                        "安装包容器是否变化（辅助）",
+                        value: changeText(snapshot.bundleContainerChanged)
+                    )
+                    diagnosticRow(
+                        "数据容器是否变化（辅助）",
+                        value: changeText(snapshot.dataContainerChanged)
+                    )
+                    diagnosticRow(
+                        "Build 是否变化（辅助）",
+                        value: changeText(snapshot.buildChanged)
+                    )
+                    diagnosticRow(
+                        "首次记录时间",
+                        value: Fmt.full.string(from: snapshot.record.firstRecordedAt)
+                    )
+                    diagnosticRow(
+                        "最近启动时间",
+                        value: Fmt.full.string(from: snapshot.record.lastRecordedAt)
+                    )
+                } else {
+                    Text("尚无安装指纹记录")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                diagnosticRow("照片缺失记录", value: "\(missingRecords.count) 条")
+                diagnosticRow("新位置照片数", value: "\(PhotoStore.primaryPhotoCount) 张")
+                diagnosticRow("旧位置待迁移照片数", value: "\(PhotoStore.legacyPhotoCount) 张")
+                if let report = PhotoStore.lastMigrationReport, !report.failedFileNames.isEmpty {
+                    diagnosticRow(
+                        "上次迁移失败",
+                        value: "\(report.failedFileNames.count) 个（原始文件已保留在旧目录）"
+                    )
+                }
+                diagnosticRow("新照片目录", value: PhotoStore.supportDirectory.path)
+                diagnosticRow("旧照片目录（兼容）", value: PhotoStore.legacyDirectory.path)
+            } header: {
+                Text("存储与安装诊断")
+            } footer: {
+                Text("安装指纹与容器 UUID 仅用于诊断展示，帮助在真机上核实覆盖安装 / 重装时的实际行为；App 不会仅凭这些信息自动删除任何数据。")
             }
         }
         .navigationTitle("数据管理")
@@ -117,6 +217,39 @@ struct DataManagementView: View {
                 message: "备份文件不完整或已损坏。\n\(error.localizedDescription)"
             )
         }
+    }
+
+    private func performCleanupMissing() {
+        let targets = missingRecords
+        let count = PhotoHealth.deleteMissingRecords(targets, context: modelContext)
+        if count > 0 {
+            Haptics.impact(.medium)
+            alertInfo = AlertInfo(title: "已清理", message: "已删除 \(count) 条缺图记录，其他记录未受影响。")
+        } else {
+            alertInfo = AlertInfo(title: "无需清理", message: "当前没有照片缺失的记录。")
+        }
+    }
+
+    private func changeText(_ value: Bool?) -> String {
+        switch value {
+        case .some(true): return "是"
+        case .some(false): return "否"
+        case .none: return "未知（首次记录或无法解析）"
+        }
+    }
+
+    private func diagnosticRow(_ title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption.monospaced())
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, 2)
     }
 
     private func performWipe() {

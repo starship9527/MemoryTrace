@@ -42,19 +42,34 @@ struct SwipeActionRow<Content: View>: View {
     private let snapAnimation: Animation = .spring(response: 0.42, dampingFraction: 0.82)
     private let settleAnimation: Animation = .spring(response: 0.52, dampingFraction: 0.88)
 
+    /// 所有操作按钮加起来的宽度（按钮自身宽度 + 按钮之间的等宽间隙）
     private var totalActionsWidth: CGFloat {
         guard !actions.isEmpty else { return 0 }
         return CGFloat(actions.count) * actionWidth + CGFloat(actions.count - 1) * actionSpacing
     }
 
-    private var liftProgress: CGFloat {
-        guard totalActionsWidth > 0 else { return 0 }
-        return min(1, abs(offset) / totalActionsWidth)
+    /// 完全展开时内容卡片需要左移的距离：按钮总宽 + 与第一个按钮之间同样的间隙，
+    /// 让「内容卡片 ↔ 第一个按钮 ↔ 第二个按钮」之间的空隙一样大
+    private var openDistance: CGFloat {
+        totalActionsWidth > 0 ? totalActionsWidth + actionSpacing : 0
+    }
+
+    /// 当前操作层已露出的宽度（限制在完全展开距离内）
+    private var revealedWidth: CGFloat {
+        min(max(-offset, 0), openDistance)
+    }
+
+    /// 某个按钮的浮现进度：随着它从右侧逐渐露出，从 0 连续变到 1
+    private func appearProgress(for index: Int) -> CGFloat {
+        guard !actions.isEmpty, actionWidth > 0 else { return 0 }
+        let rightInset = CGFloat(actions.count - 1 - index) * (actionWidth + actionSpacing)
+        let visibleSpan = max(revealedWidth - rightInset, 0)
+        return min(1, visibleSpan / actionWidth)
     }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            // 中层：行内容卡片随手势平移，并带一点点抬升阴影强化层叠感
+            // 中层：行内容卡片随手势平移（不再加投影，避免按钮区左边出现阴影）
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -63,12 +78,6 @@ struct SwipeActionRow<Content: View>: View {
                     rowHeight = newHeight
                 }
                 .offset(x: offset)
-                .shadow(
-                    color: .black.opacity(0.16 * Double(liftProgress)),
-                    radius: 10 * liftProgress,
-                    x: 0,
-                    y: 3 * liftProgress
-                )
                 .contentShape(Rectangle())
                 .simultaneousGesture(
                     TapGesture()
@@ -79,18 +88,18 @@ struct SwipeActionRow<Content: View>: View {
                         }
                 )
 
-            // 操作层放在最上层并裁切到当前露出的宽度：白色独立矩形按钮从右侧露出，
+            // 操作层放在最上层并裁切到当前露出的宽度：白色独立矩形按钮从右侧浮现，
             // 点击时不会被上层卡片的手势挡住
             HStack(spacing: actionSpacing) {
                 ForEach(actions.indices, id: \.self) { index in
-                    actionButton(actions[index])
+                    actionButton(actions[index], index: index)
                 }
             }
             .frame(width: totalActionsWidth, height: max(rowHeight, 1))
             .frame(width: max(-offset, 1), height: max(rowHeight, 1), alignment: .trailing)
             .clipped()
             .opacity(offset < -0.5 ? 1 : 0)
-            .allowsHitTesting(offset <= -(totalActionsWidth - 1) && !isDragging)
+            .allowsHitTesting(offset <= -(openDistance - 1) && !isDragging)
             .zIndex(1)
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -141,7 +150,7 @@ struct SwipeActionRow<Content: View>: View {
             if dx < 0 {
                 // 第二段：展开后继续向左滑，逐渐变沉
                 let overpull = -dx
-                offset = -totalActionsWidth - rubberBand(overpull, dimension: 150, coefficient: 0.55)
+                offset = -openDistance - rubberBand(overpull, dimension: 150, coefficient: 0.55)
                 if overpull >= triggerDistance, !crossedTrigger {
                     crossedTrigger = true
                     Haptics.impact(.medium)
@@ -149,22 +158,22 @@ struct SwipeActionRow<Content: View>: View {
                     crossedTrigger = false
                 }
             } else {
-                offset = min(0, -totalActionsWidth + dx)
+                offset = min(0, -openDistance + dx)
             }
             return
         }
 
         if dx < 0 {
             let pulled = -dx
-            if pulled <= totalActionsWidth {
+            if pulled <= openDistance {
                 offset = -pulled
-                if crossedOpen, pulled < totalActionsWidth * 0.7 {
+                if crossedOpen, pulled < openDistance * 0.7 {
                     crossedOpen = false
                 }
             } else {
-                // 第一段：滑过按钮宽度后阻力变大
-                let over = pulled - totalActionsWidth
-                offset = -totalActionsWidth - rubberBand(over, dimension: 160, coefficient: 0.5)
+                // 第一段：滑过展开距离后阻力变大
+                let over = pulled - openDistance
+                offset = -openDistance - rubberBand(over, dimension: 160, coefficient: 0.5)
                 if !crossedOpen, over > 4 {
                     crossedOpen = true
                     Haptics.impact(.light)
@@ -186,8 +195,8 @@ struct SwipeActionRow<Content: View>: View {
             if pulledLeft {
                 triggerLastAction()
             } else {
-                let closing = offset > -(totalActionsWidth * 0.55) || velocity.x > 420
-                let target: CGFloat = closing ? 0 : -totalActionsWidth
+                let closing = offset > -(openDistance * 0.55) || velocity.x > 420
+                let target: CGFloat = closing ? 0 : -openDistance
                 withAnimation(snapAnimation) {
                     offset = target
                 }
@@ -198,9 +207,9 @@ struct SwipeActionRow<Content: View>: View {
 
         let rawOpen = max(0, -dx)
         let projectedOpen = rawOpen + max(0, -velocity.x) * 0.12
-        let shouldOpen = offset < -(totalActionsWidth * 0.32)
-            || projectedOpen > totalActionsWidth * 0.55
-        let target: CGFloat = shouldOpen ? -totalActionsWidth : 0
+        let shouldOpen = offset < -(openDistance * 0.32)
+            || projectedOpen > openDistance * 0.55
+        let target: CGFloat = shouldOpen ? -openDistance : 0
         withAnimation(snapAnimation) {
             offset = target
         }
@@ -211,7 +220,7 @@ struct SwipeActionRow<Content: View>: View {
         isDragging = false
         onDraggingChange?(false)
         crossedTrigger = false
-        let target: CGFloat = startedOpen ? -totalActionsWidth : 0
+        let target: CGFloat = startedOpen ? -openDistance : 0
         withAnimation(snapAnimation) {
             offset = target
         }
@@ -255,8 +264,9 @@ struct SwipeActionRow<Content: View>: View {
 
     // MARK: - 下层操作按钮
 
-    private func actionButton(_ action: SwipeAction) -> some View {
-        Button {
+    private func actionButton(_ action: SwipeAction, index: Int) -> some View {
+        let progress = appearProgress(for: index)
+        return Button {
             guard !isDragging else { return }
             Haptics.impact(.light)
             openID = nil
@@ -276,6 +286,10 @@ struct SwipeActionRow<Content: View>: View {
             .frame(width: actionWidth, height: max(rowHeight, 1))
             .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            // 浮现动效：随着按钮露出，从略小、略低的位置渐显放大到位
+            .scaleEffect(0.88 + 0.12 * progress)
+            .offset(y: (1 - progress) * 5)
+            .opacity(Double(progress))
         }
         .buttonStyle(SwipeActionPressStyle())
         .accessibilityLabel(action.title)

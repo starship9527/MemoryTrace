@@ -93,8 +93,22 @@ struct PhotoViewer: View {
                         }
                     }
             } else {
-                ProgressView()
-                    .tint(.white)
+                // 照片文件不存在时的明确失败态：不再无限转圈，也不自动删除记录
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 52, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    Text("照片文件缺失")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text("这条记录的文字信息仍然保留，但对应的照片文件没有找到。\n可能是在卸载重装后旧数据残留，或照片文件被系统清理了。\nApp 不会自动删除记录；你可以在右上角删除这一条，或到「设置 → 更多 → 数据管理」批量清理缺图记录。")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.78))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                }
+                .padding(.bottom, 50)
+                .accessibilityElement(children: .combine)
             }
 
             VStack {
