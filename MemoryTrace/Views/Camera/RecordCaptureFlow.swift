@@ -96,13 +96,16 @@ struct RecordCaptureFlow: View {
         }
     }
 
-    /// 取景画面上左右滑动切换模式：左滑 → 事项记录，右滑 → 自由记录
+    /// 取景画面上左右滑动循环切换模式：左滑到下一个，右滑到上一个（两个模式时任意方向都切到另一个）
     private var swipeGesture: some Gesture {
         DragGesture(minimumDistance: 30)
             .onEnded { value in
                 guard abs(value.translation.width) > abs(value.translation.height) * 1.2,
                       abs(value.translation.width) > 50 else { return }
-                let target: RecordCaptureMode = value.translation.width < 0 ? .item : .free
+                let all = RecordCaptureMode.allCases
+                guard all.count > 1, let currentIndex = all.firstIndex(of: mode) else { return }
+                let step = value.translation.width < 0 ? 1 : -1
+                let target = all[(currentIndex + step + all.count) % all.count]
                 guard target != mode else { return }
                 Haptics.impact(.light)
                 withAnimation(.snappy) {

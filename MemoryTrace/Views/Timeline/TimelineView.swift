@@ -109,10 +109,18 @@ struct TimelinePageView: View {
     // MARK: - 统计
 
     private var statsRow: some View {
-        let summary = StatsCalculator.summary(confirmations: allConfirmations, completions: completions)
+        let cal = Calendar.current
+        let now = Date()
+        // 统计所有照片确认记录（随手拍 + 事项记录 + 清单事项拍照确认），按自然月 / 自然年计
+        let monthCount = allConfirmations.reduce(0) { count, record in
+            cal.isDate(record.capturedAt, equalTo: now, toGranularity: .month) ? count + 1 : count
+        }
+        let yearCount = allConfirmations.reduce(0) { count, record in
+            cal.isDate(record.capturedAt, equalTo: now, toGranularity: .year) ? count + 1 : count
+        }
         return HStack(spacing: 12) {
-            statCard(title: "连续完成", value: "\(summary.streak) 天", systemImage: "flame.fill", tint: .orange)
-            statCard(title: "本月完成率", value: "\(summary.monthRatePercent)%", systemImage: "chart.pie.fill", tint: accent)
+            statCard(title: "当月已确认", value: "\(monthCount) 次", systemImage: "calendar", tint: accent)
+            statCard(title: "当年已确认", value: "\(yearCount) 次", systemImage: "calendar.circle.fill", tint: .orange)
         }
     }
 
@@ -258,7 +266,7 @@ struct TimelinePageView: View {
             rowId: record.id,
             openID: $openRecordId,
             actions: [
-                SwipeAction(title: "重命名", systemImage: "pencil", tint: accent) {
+                SwipeAction(title: "重命名", systemImage: "pencil", tint: .blue) {
                     renameText = record.title
                     renameTargetId = record.id
                 },

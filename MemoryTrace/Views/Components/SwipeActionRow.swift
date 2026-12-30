@@ -181,6 +181,7 @@ struct SwipeActionRow<Content: View>: View {
         }
     }
 
+    /// 整块灰色底，图标和文字按各自颜色区分（重命名蓝色 / 删除红色 / 重置黄色）
     private var actionButtons: some View {
         HStack(spacing: 0) {
             ForEach(actions.indices, id: \.self) { index in
@@ -201,15 +202,15 @@ struct SwipeActionRow<Content: View>: View {
                             .font(.footnote.weight(.semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(action.tint)
                     .frame(width: actionWidth)
                     .frame(maxHeight: .infinity)
-                    .background(action.tint)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(action.title)
             }
         }
+        .background(Color(.systemGray4))
     }
 }

@@ -7,21 +7,24 @@ struct AlertInfo: Identifiable {
     let message: String
 }
 
-/// 设置页：主题（外观 / 强调色 / 清单强调色）、事项与清单、提醒与拍摄、更多（数据管理 / 关于）
+/// 设置页：主题管理入口、事项与清单、提醒与拍摄、更多（数据管理 / 关于）
 struct SettingsView: View {
     @AppStorage(AppSettings.reminderEnabledKey) private var reminderEnabled = false
     @AppStorage(AppSettings.reminderMinutesKey) private var reminderMinutes = 20 * 60
     @AppStorage(AppSettings.watermarkKey) private var watermarkEnabled = false
-    @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
-    @AppStorage(AppSettings.checklistAccentKey) private var checklistHex = ThemePalette.defaultChecklistHex
-    @AppStorage(AppSettings.appearanceKey) private var appearanceRaw = AppAppearance.system.rawValue
 
     @State private var alertInfo: AlertInfo?
 
     var body: some View {
         NavigationStack {
             List {
-                themeSection
+                Section {
+                    NavigationLink {
+                        ThemeSettingsView()
+                    } label: {
+                        Label("主题管理", systemImage: "paintpalette")
+                    }
+                }
                 managementSection
                 reminderSection
 
@@ -46,33 +49,6 @@ struct SettingsView: View {
                     dismissButton: .default(Text("好"))
                 )
             }
-        }
-    }
-
-    // MARK: - 主题
-
-    private var themeSection: some View {
-        Section("主题") {
-            Picker("外观", selection: $appearanceRaw) {
-                ForEach(AppAppearance.allCases) { option in
-                    Text(option.title).tag(option.rawValue)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("强调色")
-                    .font(.subheadline)
-                ThemeColorRow(selectedHex: $accentHex)
-            }
-            .padding(.vertical, 4)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("清单强调色")
-                    .font(.subheadline)
-                ThemeColorRow(selectedHex: $checklistHex)
-            }
-            .padding(.vertical, 4)
         }
     }
 
