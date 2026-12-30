@@ -3,16 +3,17 @@ import SwiftData
 import UIKit
 
 /// 清单页发起拍照确认的请求：
-/// itemId 为 nil → 连续拍完整套清单的未确认事项；有值 → 只拍这一项
+/// itemId 为 nil → 从第一项未确认事项开始连续拍；
+/// 有值 → 从该项开始，拍完自动切到其他未确认事项继续拍（与右下角拍照按钮同一套逻辑）
 struct ChecklistCaptureRequest: Identifiable {
     let id = UUID()
     let checklistId: UUID
     let itemId: UUID?
 }
 
-/// 清单连续确认：按事项顺序一口气把所有未确认事项拍完。
-/// 顶部列出全部事项名（当前高亮、已完成打勾），取景框中央低透明度大字显示当前事项名；
-/// 每拍一张自动切到下一项，全部拍完显示绿色「全部完成」后回到清单页。
+/// 清单确认拍照页：按顺序连续拍完所有未确认事项。
+/// 顶部胶囊列出全部事项（当前高亮、已完成打勾），点击任意胶囊可切换当前事项，已确认的可再次拍摄重拍；
+/// 取景框中央低透明度大字显示当前事项名；每拍一张自动切到下一项未确认事项，全部拍完显示绿色「全部完成」后回到清单页。
 struct ChecklistCaptureFlow: View {
     let checklistId: UUID
     let startItemId: UUID?
@@ -29,8 +30,10 @@ struct ChecklistCaptureFlow: View {
     @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
 
     @StateObject private var camera = CameraController()
-    @State private var queue: [ChecklistItem] = []
-    @State private var currentIndex = 0
+    /// 还没拍照确认的事项 id（按清单顺序）；每拍完一个未确认事项就从中移除
+    @State private var pendingIds: [UUID] = []
+    /// 当前取景拍的事项 id（可点顶部胶囊切到任意事项，含已确认的重拍）
+    @State private var currentId: UUID?
     @State private var didPrepare = false
     @State private var finished = false
     @AppStorage(AppSettings.checklistAccentKey) private var checklistHex = ThemePalette.defaultChecklistHex
@@ -48,8 +51,8 @@ struct ChecklistCaptureFlow: View {
     }
 
     private var currentItem: ChecklistItem? {
-        guard currentIndex >= 0, currentIndex < queue.count else { return nil }
-        return queue[currentIndex]
+        guard let currentId else { return nil }
+        return orderedItems.first { $0.id == currentId }
     }
 
     var body: some View {
@@ -94,13 +97,17 @@ struct ChecklistCaptureFlow: View {
         guard !didPrepare else { return }
         didPrepare = true
         let items = orderedItems
-        if let startItemId, let target = items.first(where: { $0.id == startItemId }) {
-            queue = [target]
+        let records = (try? modelContext.fetch(FetchDescriptor<Confirmation>())) ?? []
+        pendingIds = items
+            .filter { Queries.todayConfirmation(for: $0, in: records) == nil }
+            .map(\.id)
+        if let startItemId, pendingIds.contains(startItemId) {
+            // 从清单行点「拍照确认」进入：先拍这一项，拍完自动接着拍其他未确认项
+            currentId = startItemId
         } else {
-            let records = (try? modelContext.fetch(FetchDescriptor<Confirmation>())) ?? []
-            queue = items.filter { Queries.todayConfirmation(for: $0, in: records) == nil }
+            currentId = pendingIds.first
         }
-        if queue.isEmpty {
+        if currentId == nil {
             dismiss()
         }
     }
@@ -155,16 +162,16 @@ struct ChecklistCaptureFlow: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 2)
             }
-            .onChange(of: currentIndex) { _, newValue in
-                guard newValue >= 0, newValue < queue.count else { return }
+            .onChange(of: currentId) { _, newValue in
+                guard let newValue else { return }
                 withAnimation(.snappy) {
-                    proxy.scrollTo(queue[newValue].id, anchor: .center)
+                    proxy.scrollTo(newValue, anchor: .center)
                 }
             }
             .onAppear {
-                if let first = currentItem {
+                if let currentId {
                     DispatchQueue.main.async {
-                        proxy.scrollTo(first.id, anchor: .center)
+                        proxy.scrollTo(currentId, anchor: .center)
                     }
                 }
             }
@@ -173,33 +180,50 @@ struct ChecklistCaptureFlow: View {
 
     private func stripChip(_ item: ChecklistItem) -> some View {
         let isDone = Queries.todayConfirmation(for: item, in: allConfirmations) != nil
-        let isCurrent = currentItem?.id == item.id
-        return HStack(spacing: 4) {
-            if isDone {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(isCurrent ? Color.contrastingText(on: checklistHex) : Color.green)
+        let isCurrent = currentId == item.id
+        return Button {
+            select(item)
+        } label: {
+            HStack(spacing: 4) {
+                if isDone {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(isCurrent ? Color.contrastingText(on: checklistHex) : Color.green)
+                }
+                Text(item.name)
+                    .font(.footnote.weight(isCurrent ? .bold : .medium))
+                    .lineLimit(1)
             }
-            Text(item.name)
-                .font(.footnote.weight(isCurrent ? .bold : .medium))
-                .lineLimit(1)
+            .foregroundStyle(
+                isCurrent
+                    ? Color.contrastingText(on: checklistHex)
+                    : Color.white.opacity(isDone ? 0.72 : 0.92)
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                isCurrent ? accent : Color.black.opacity(0.36),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .stroke(isDone && !isCurrent ? Color.green.opacity(0.7) : Color.clear, lineWidth: 1)
+            )
+            .contentShape(Capsule())
         }
-        .foregroundStyle(
-            isCurrent
-                ? Color.contrastingText(on: checklistHex)
-                : Color.white.opacity(isDone ? 0.72 : 0.92)
-        )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(
-            isCurrent ? accent : Color.black.opacity(0.36),
-            in: Capsule()
-        )
-        .overlay(
-            Capsule()
-                .stroke(isDone && !isCurrent ? Color.green.opacity(0.7) : Color.clear, lineWidth: 1)
-        )
+        .buttonStyle(.plain)
+        .disabled(camera.isCapturing)
         .accessibilityLabel("\(item.name)\(isDone ? "，已确认" : (isCurrent ? "，当前事项" : "，待确认"))")
+        .accessibilityHint(isDone ? "轻点切换到该事项重新拍摄" : "轻点切换到该事项")
+    }
+
+    /// 点击顶部胶囊切换当前事项（已确认的也可切过去重拍）
+    private func select(_ item: ChecklistItem) {
+        guard !camera.isCapturing, currentId != item.id else { return }
+        Haptics.impact(.light)
+        withAnimation(.snappy) {
+            currentId = item.id
+        }
     }
 
     /// 取景框中央：低透明度大字显示当前事项名
@@ -213,7 +237,7 @@ struct ChecklistCaptureFlow: View {
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
                     .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
-                Text("正在确认 \(currentIndex + 1) / \(queue.count)")
+                Text(pendingIds.contains(item.id) ? "待确认 \(pendingIds.count) 项" : "重拍已确认事项")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.62))
             }
@@ -292,7 +316,7 @@ struct ChecklistCaptureFlow: View {
                 return
             }
             saveConfirmation(fileName: fileName, for: item, checklist: checklist, date: captureDate)
-            advance()
+            advance(from: item)
         }
     }
 
@@ -324,13 +348,11 @@ struct ChecklistCaptureFlow: View {
         try? modelContext.save()
     }
 
-    private func advance() {
-        if currentIndex + 1 < queue.count {
-            Haptics.impact(.light)
-            withAnimation(.snappy) {
-                currentIndex += 1
-            }
-        } else {
+    /// 拍完一项后：若它是未确认事项则从待拍列表移除；
+    /// 还有未确认事项就按顺序切到下一项未确认事项（没有后续则回到最前），全部确认后才显示「全部完成」
+    private func advance(from item: ChecklistItem) {
+        pendingIds.removeAll { $0 == item.id }
+        guard !pendingIds.isEmpty else {
             Haptics.success()
             withAnimation(.snappy) {
                 finished = true
@@ -339,6 +361,22 @@ struct ChecklistCaptureFlow: View {
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 dismiss()
             }
+            return
+        }
+
+        let orderedIds = orderedItems.map(\.id)
+        let nextId: UUID
+        if let index = orderedIds.firstIndex(of: item.id),
+           let following = orderedIds[(index + 1)...].first(where: { pendingIds.contains($0) }) {
+            nextId = following
+        } else if let first = pendingIds.first {
+            nextId = first
+        } else {
+            return
+        }
+        Haptics.impact(.light)
+        withAnimation(.snappy) {
+            currentId = nextId
         }
     }
 }

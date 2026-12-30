@@ -10,7 +10,7 @@ struct SwipeAction {
 }
 
 /// 列表行的左滑操作组件（ScrollView 内使用），两段式：
-/// - 第一段：向左滑露出整块灰色底层，带阻力与回弹；松手只吸附到展开状态，不会在这一次滑动里触发操作；
+/// - 第一段：向左滑露出独立的白色矩形操作按钮（图标文字各自着色），带阻力与回弹；松手只吸附到展开状态，不会在这一次滑动里触发操作；
 /// - 第二段：按钮已经展开时，再向左滑一下（超过阈值松手）触发最右侧操作（删除 / 重置）；向右滑则收起；
 /// - 横向手势由 UIKit 手势识别器处理，只有明显的横向拖动才会接管，纵向拖动完全交给外层 ScrollView，
 ///   因此白色卡片区域也能正常上下滚动；
@@ -33,6 +33,8 @@ struct SwipeActionRow<Content: View>: View {
     @State private var triggerTask: Task<Void, Never>?
 
     private let actionWidth: CGFloat = 80
+    /// 独立操作按钮之间的间隙，间隙透出页面背景，不共享整块底色
+    private let actionSpacing: CGFloat = 8
     /// 第二段拖动超过这个距离（松手）就触发最右侧操作
     private let triggerDistance: CGFloat = 46
     private let cornerRadius: CGFloat = 18
@@ -40,7 +42,10 @@ struct SwipeActionRow<Content: View>: View {
     private let snapAnimation: Animation = .spring(response: 0.42, dampingFraction: 0.82)
     private let settleAnimation: Animation = .spring(response: 0.52, dampingFraction: 0.88)
 
-    private var totalActionsWidth: CGFloat { actionWidth * CGFloat(actions.count) }
+    private var totalActionsWidth: CGFloat {
+        guard !actions.isEmpty else { return 0 }
+        return CGFloat(actions.count) * actionWidth + CGFloat(actions.count - 1) * actionSpacing
+    }
 
     private var liftProgress: CGFloat {
         guard totalActionsWidth > 0 else { return 0 }
@@ -49,12 +54,6 @@ struct SwipeActionRow<Content: View>: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            // 下层：整块圆角灰色卡片铺满整行，像被上层卡片盖住；操作区固定在右侧，滑开多少露出多少
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color(.systemGray4))
-                .frame(maxWidth: .infinity)
-                .frame(height: max(rowHeight, 1))
-
             // 中层：行内容卡片随手势平移，并带一点点抬升阴影强化层叠感
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -80,9 +79,9 @@ struct SwipeActionRow<Content: View>: View {
                         }
                 )
 
-            // 操作层放在最上层并裁切到当前露出的宽度：视觉上像从灰底里露出来，
-            // 点击时又不会被上层卡片的手势挡住
-            HStack(spacing: 0) {
+            // 操作层放在最上层并裁切到当前露出的宽度：白色独立矩形按钮从右侧露出，
+            // 点击时不会被上层卡片的手势挡住
+            HStack(spacing: actionSpacing) {
                 ForEach(actions.indices, id: \.self) { index in
                     actionButton(actions[index])
                 }
@@ -90,6 +89,7 @@ struct SwipeActionRow<Content: View>: View {
             .frame(width: totalActionsWidth, height: max(rowHeight, 1))
             .frame(width: max(-offset, 1), height: max(rowHeight, 1), alignment: .trailing)
             .clipped()
+            .opacity(offset < -0.5 ? 1 : 0)
             .allowsHitTesting(offset <= -(totalActionsWidth - 1) && !isDragging)
             .zIndex(1)
         }
@@ -273,9 +273,9 @@ struct SwipeActionRow<Content: View>: View {
                     .lineLimit(1)
             }
             .foregroundStyle(action.tint)
-            .frame(width: actionWidth)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            .frame(width: actionWidth, height: max(rowHeight, 1))
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(SwipeActionPressStyle())
         .accessibilityLabel(action.title)
