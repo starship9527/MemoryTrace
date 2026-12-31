@@ -107,11 +107,11 @@ struct MonthCalendarView: View {
         } label: {
             VStack(spacing: 1) {
                 ZStack {
-                    if isSelected {
-                        Circle()
-                            .fill(accent)
-                            .frame(width: 34, height: 34)
-                    }
+                    // 圆始终存在，只切换透明度，避免插入/移除视图造成闪烁
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 34, height: 34)
+                        .opacity(isSelected ? 1 : 0)
                     Text("\(dayNumber)")
                         .font(.subheadline.weight(isSelected || isToday ? .bold : .regular).monospacedDigit())
                         .foregroundStyle(isSelected ? Color.white : (isToday ? accent : Color.primary))
@@ -124,8 +124,14 @@ struct MonthCalendarView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 42)
             .contentShape(Rectangle())
+            // 选中态切换时不做任何隐式颜色/透明度动画，避免黑白文字切换瞬间闪一下
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+            .animation(nil, value: isSelected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CalendarDayButtonStyle())
         .accessibilityLabel(accessibilityText(day: day, hasMark: hasMark))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -136,5 +142,12 @@ struct MonthCalendarView: View {
             text += "，有记录"
         }
         return text
+    }
+}
+
+/// 日历日期按钮：去掉系统按压高亮，避免选中切换时文字闪一下
+private struct CalendarDayButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }

@@ -544,7 +544,8 @@ enum BackupService {
         }
     }
 
-    /// 定位解压后的备份根目录：允许文件直接在 ZIP 根目录，或包在唯一的顶层文件夹里
+    /// 定位解压后的备份根目录：允许文件直接在 ZIP 根目录、包在唯一的顶层文件夹里，
+    /// 或在多层文件夹内部（某些压缩工具会多包一层）；找不到时返回 nil
     private static func locateBackupRoot(in extracted: URL) throws -> URL {
         let fm = FileManager.default
         let markerNames = [manifestFileName, recordsFileName, legacyFileName]
@@ -552,17 +553,26 @@ enum BackupService {
             markerNames.contains { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
         }
         if hasMarker(extracted) { return extracted }
-        let children = (try? fm.contentsOfDirectory(
-            at: extracted,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        let dirs = children.filter { url in
-            url.lastPathComponent != "__MACOSX"
-                && ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true)
-        }
-        if dirs.count == 1, hasMarker(dirs[0]) {
-            return dirs[0]
+
+        // 广度优先向下查找（最多 4 层），跳过 __MACOSX 与隐藏目录
+        var queue: [(url: URL, depth: Int)] = [(extracted, 0)]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            guard current.depth < 4 else { continue }
+            let children = (try? fm.contentsOfDirectory(
+                at: current.url,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            let dirs = children.filter { url in
+                url.lastPathComponent != "__MACOSX"
+                    && ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true)
+            }
+            if hasMarker(current.url) { return current.url }
+            if let match = dirs.first(where: hasMarker) { return match }
+            for dir in dirs {
+                queue.append((dir, current.depth + 1))
+            }
         }
         throw BackupError.invalidStructure("ZIP 中没有找到备份文件（manifest.json / records.json）")
     }

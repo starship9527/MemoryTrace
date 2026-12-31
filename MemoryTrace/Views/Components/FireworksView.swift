@@ -12,6 +12,7 @@ struct FireworksView: View {
 
     @State private var model: FireworksModel?
     @State private var startDate = Date()
+    @State private var didStart = false
     @State private var didFinish = false
 
     var body: some View {
@@ -25,6 +26,9 @@ struct FireworksView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .onAppear {
+            // 每个烟花实例只播放一次：防止页面重新出现或视图刷新时重复触发
+            guard !didStart else { return }
+            didStart = true
             if model == nil {
                 model = FireworksModel()
             }

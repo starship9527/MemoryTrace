@@ -27,6 +27,8 @@ struct ChecklistView: View {
     @State private var showFireworks = false
     @State private var fireworksKey = UUID()
     @State private var fireworksTask: Task<Void, Never>?
+    /// 防止连续点击「全部完成」重复插入完成记录、重复播烟花
+    @State private var isCompleting = false
     @Namespace private var photoNamespace
 
     private var checklistAccent: Color { Color(hex: checklistHex) }
@@ -95,10 +97,13 @@ struct ChecklistView: View {
             .onChange(of: effectiveSelectedId) { _, _ in
                 openItemId = nil
                 rowSwipeActive = false
+                // 切换清单时停止当前烟花，避免残留到另一套清单上
+                stopFireworks()
                 NotificationCenter.default.post(name: .collapseSwipeRows, object: nil)
             }
             .onDisappear {
-                fireworksTask?.cancel()
+                // 离开页面时彻底收掉烟花并清空状态，回来时不会再次播放
+                stopFireworks()
                 rowSwipeActive = false
             }
             .fullScreenCover(item: $captureRequest) { request in
@@ -446,28 +451,37 @@ struct ChecklistView: View {
     }
 
     private func completeAll(_ checklist: Checklist) {
+        guard !isCompleting else { return }
         let items = orderedItems(for: checklist)
         guard !items.isEmpty else { return }
         let now = Date()
         let day = Calendar.current.startOfDay(for: now)
+        // 当天已经点过「全部完成」就不再重复处理
+        guard Queries.completion(for: checklist.id, on: now, in: completions) == nil else { return }
+        isCompleting = true
 
-        if Queries.completion(for: checklist.id, on: now, in: completions) == nil {
-            let completion = ChecklistCompletion(
-                checklistId: checklist.id,
-                checklistName: checklist.name,
-                day: day,
-                completedAt: now
-            )
-            modelContext.insert(completion)
-            try? modelContext.save()
+        let completion = ChecklistCompletion(
+            checklistId: checklist.id,
+            checklistName: checklist.name,
+            day: day,
+            completedAt: now
+        )
+        modelContext.insert(completion)
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.delete(completion)
+            isCompleting = false
+            return
         }
         Haptics.success()
 
-        // 只放一轮烟花，不再弹出完成摘要；烟花结束后按钮已随完成记录消失
-        fireworksTask?.cancel()
+        // 只在按下「全部完成」按钮后播放一轮烟花，不弹完成摘要
         if UIAccessibility.isReduceMotionEnabled {
+            isCompleting = false
             return
         }
+        fireworksTask?.cancel()
         fireworksKey = UUID()
         withAnimation(.easeInOut(duration: 0.2)) {
             showFireworks = true
@@ -476,7 +490,17 @@ struct ChecklistView: View {
             try? await Task.sleep(nanoseconds: 1_950_000_000)
             guard !Task.isCancelled else { return }
             showFireworks = false
+            isCompleting = false
+            fireworksTask = nil
         }
+    }
+
+    /// 立即停止并清除烟花状态（离开页面 / 切换清单时）
+    private func stopFireworks() {
+        fireworksTask?.cancel()
+        fireworksTask = nil
+        showFireworks = false
+        isCompleting = false
     }
 
     // MARK: - 空状态

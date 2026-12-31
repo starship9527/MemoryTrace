@@ -25,6 +25,11 @@ jobs:
       - name: 安装 XcodeGen
         run: brew install xcodegen
 
+      - name: ZIP 打包解压自测
+        run: |
+          swiftc MemoryTrace/Services/ZipArchive.swift Scripts/ZipSelfTest.swift -o /tmp/zip-selftest
+          /tmp/zip-selftest
+
       - name: 生成 Xcode 工程
         run: xcodegen generate
 

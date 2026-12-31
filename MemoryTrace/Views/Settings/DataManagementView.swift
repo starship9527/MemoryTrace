@@ -11,6 +11,7 @@ struct DataManagementView: View {
     @State private var showDocumentPicker = false
     @State private var pendingRestoreURL: URL?
     @State private var pendingRestoreAccess = false
+    @State private var isRestoring = false
     @State private var showWipeConfirm = false
     @State private var showCleanupMissingConfirm = false
 
@@ -97,7 +98,9 @@ struct DataManagementView: View {
             .allowsHitTesting(false)
         }
         .overlay {
-            if let url = pendingRestoreURL {
+            if isRestoring {
+                restoringOverlay
+            } else if let url = pendingRestoreURL {
                 restoreConfirmOverlay(url: url)
             }
         }
@@ -171,6 +174,26 @@ struct DataManagementView: View {
         .transition(.opacity)
     }
 
+    /// 恢复处理中提示，避免大备份解压/校验期间看起来没有反应
+    private var restoringOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+            VStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.large)
+                Text("正在恢复备份，请稍候…")
+                    .font(.subheadline.weight(.medium))
+            }
+            .padding(24)
+            .background(
+                Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
+        }
+        .transition(.opacity)
+    }
+
     private func exportData() {
         do {
             let url = try BackupService.exportBackup(context: modelContext)
@@ -190,17 +213,24 @@ struct DataManagementView: View {
     }
 
     private func performRestore() {
-        guard let url = pendingRestoreURL else { return }
-        defer { releasePendingRestore() }
-        do {
-            let count = try BackupService.importBackup(from: url, context: modelContext)
-            Haptics.success()
-            alertInfo = AlertInfo(title: "恢复完成", message: "已恢复 \(count) 条确认记录。")
-        } catch {
-            alertInfo = AlertInfo(
-                title: "恢复失败",
-                message: "备份文件不完整或已损坏。\n\(error.localizedDescription)"
-            )
+        guard let url = pendingRestoreURL, !isRestoring else { return }
+        isRestoring = true
+        // 先让「正在恢复」提示渲染出来，再在主线程执行恢复（大备份需要解压和校验）
+        DispatchQueue.main.async {
+            do {
+                let count = try BackupService.importBackup(from: url, context: modelContext)
+                releasePendingRestore()
+                isRestoring = false
+                Haptics.success()
+                alertInfo = AlertInfo(title: "恢复完成", message: "已恢复 \(count) 条确认记录。")
+            } catch {
+                releasePendingRestore()
+                isRestoring = false
+                alertInfo = AlertInfo(
+                    title: "恢复失败",
+                    message: "\(error.localizedDescription)\n原有数据已保留。"
+                )
+            }
         }
     }
 

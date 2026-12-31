@@ -257,21 +257,13 @@ enum ZipArchive {
                 throw ZipError.invalidArchive("条目标识越界")
             }
             let nameData = data.subdata(in: nameStart..<(nameStart + Int(nameLength)))
-            guard let rawName = String(data: nameData, encoding: .utf8) else {
-                throw ZipError.invalidArchive("文件名不是有效的 UTF-8")
-            }
+            // 个别压缩工具不写 UTF-8 标记，但内容仍是 UTF-8；极端情况下退回 Latin-1，避免直接失败
+            let rawName = String(data: nameData, encoding: .utf8)
+                ?? String(data: nameData, encoding: .isoLatin1)
+                ?? ""
             cursor = next
 
-            if flags & 0x0001 != 0 {
-                throw ZipError.encryptedEntry(rawName)
-            }
-            // 拒绝符号链接（Unix 模式位）
-            let unixType = (externalAttrs >> 16) & 0xF000
-            if versionMadeBy >> 8 == 3, unixType == 0xA000 {
-                throw ZipError.unsupportedEntryType(rawName)
-            }
-
-            let isDirectory = rawName.hasSuffix("/")
+            let isDirectory = rawName.hasSuffix("/") || (externalAttrs & 0x10) != 0
             // 不安全的条目直接跳过、绝不写入磁盘（防路径穿越）；常见压缩工具附加的
             // `./` 前缀、反斜杠分隔、`__MACOSX`、`._xxx`、`.DS_Store` 等会被规范化或忽略，
             // 不再因为一个无关条目导致整个备份无法恢复
@@ -286,15 +278,27 @@ enum ZipArchive {
                 // 目录不用单独创建，写文件时会自动建父目录；跳过目录条目可兼容重复目录项的压缩工具
                 continue
             }
+
+            // 加密条目、符号链接等无法安全还原的条目直接跳过，后续校验会给出缺失提示
+            if flags & 0x0001 != 0 {
+                continue
+            }
+            // 拒绝符号链接（Unix 模式位）与其它特殊文件类型
+            let unixType = (externalAttrs >> 16) & 0xF000
+            if versionMadeBy >> 8 == 3, unixType != 0, unixType != 0x8000 {
+                continue
+            }
+            // 重复条目保留第一份，不让压缩工具附加的重复项中断整个恢复
             guard !seenPaths.contains(relativePath) else {
-                throw ZipError.duplicateEntry(relativePath)
+                continue
             }
             seenPaths.insert(relativePath)
 
             let target = destination.appendingPathComponent(relativePath)
             let targetPath = target.standardizedFileURL.path
             guard targetPath.hasPrefix(destinationPath + "/") else {
-                throw ZipError.pathTraversal(rawName)
+                // 规范化后仍不在解压目录内：跳过，绝不写入
+                continue
             }
 
             let compressedSize = UInt64(compSize32)

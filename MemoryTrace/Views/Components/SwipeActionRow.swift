@@ -118,8 +118,10 @@ struct SwipeActionRow<Content: View>: View {
             }
             .frame(width: totalActionsWidth + edgeBleed, height: max(rowHeight, 1))
             .frame(width: max(-offset, 1) + edgeBleed, height: max(rowHeight, 1), alignment: .trailing)
-            .offset(x: edgeBleed)
+            // 先裁切再向右偏移：如果先 offset 再 clip，最右侧按钮延伸出去的 20pt 会被裁掉，
+            // 导致右侧圆角被切平、变成两个直角
             .clipped()
+            .offset(x: edgeBleed)
             .opacity(offset < -0.5 ? 1 : 0)
             .allowsHitTesting(offset <= -(openDistance - 1) && !isDragging)
             .zIndex(1)
