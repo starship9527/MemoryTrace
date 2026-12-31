@@ -434,19 +434,20 @@ enum ZipArchive {
 
     private static func readLE16(_ data: Data, _ offset: Int) -> UInt16? {
         guard offset >= 0, offset + 2 <= data.count else { return nil }
-        return data.withUnsafeBytes { raw in
-            UInt16(raw[offset]) | (UInt16(raw[offset + 1]) << 8)
-        }
+        let base = data.startIndex + offset
+        let b0 = UInt16(data[base])
+        let b1 = UInt16(data[base + 1])
+        return b0 | (b1 << 8)
     }
 
     private static func readLE32(_ data: Data, _ offset: Int) -> UInt32? {
         guard offset >= 0, offset + 4 <= data.count else { return nil }
-        return data.withUnsafeBytes { raw in
-            UInt32(raw[offset])
-                | (UInt32(raw[offset + 1]) << 8)
-                | (UInt32(raw[offset + 2]) << 16)
-                | (UInt32(raw[offset + 3]) << 24)
-        }
+        let base = data.startIndex + offset
+        let b0 = UInt32(data[base])
+        let b1 = UInt32(data[base + 1])
+        let b2 = UInt32(data[base + 2])
+        let b3 = UInt32(data[base + 3])
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
     }
 }
 
