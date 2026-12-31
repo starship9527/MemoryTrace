@@ -6,7 +6,9 @@ import SwiftData
 enum StorePaths {
     static let storeFileName = "default.store"
     static let photosDirectoryName = "Photos"
-    static let fingerprintFileName = "memorytrace-install-fingerprint.json"
+    /// 旧版（1.1 build 3~7）启动时会写入的安装指纹文件。
+    /// 现在不再展示、也不再解析该文件，只把它作为“覆盖升级”时沙盒里已有旧安装痕迹的判断依据之一。
+    static let legacyInstallMarkerFileName = "memorytrace-install-fingerprint.json"
 
     static var applicationSupportDirectory: URL {
         let fm = FileManager.default
@@ -27,64 +29,38 @@ enum StorePaths {
         applicationSupportDirectory.appendingPathComponent(photosDirectoryName, isDirectory: true)
     }
 
-    static var fingerprintFileURL: URL {
-        applicationSupportDirectory.appendingPathComponent(fingerprintFileName)
+    static var legacyInstallMarkerURL: URL {
+        applicationSupportDirectory.appendingPathComponent(legacyInstallMarkerFileName)
     }
 }
 
-/// 读取当前签名携带的 App Groups entitlement（仅用于诊断旧版数据来源与一次性迁移）。
+/// 读取当前签名携带的 App Groups entitlement（仅用于旧版数据库的一次性迁移）。
 /// iOS 公开 SDK 头文件未声明 SecTask，但 Security.framework 在系统中导出这些符号；
 /// 本项目通过第三方签名侧载安装，不经过 App Store 审核，这里只读取自身 entitlement。
 enum AppEntitlements {
-    enum AppGroupState {
-        case groups([String])
-        case none
-        case unreadable
-    }
-
     private static let lock = NSLock()
-    private static var cachedState: AppGroupState?
-
-    static func appGroupState() -> AppGroupState {
-        lock.lock()
-        defer { lock.unlock() }
-        if let cachedState { return cachedState }
-        let state = readAppGroupState()
-        cachedState = state
-        return state
-    }
+    private static var cachedGroups: [String]?
 
     static func appGroupIdentifiers() -> [String] {
-        if case .groups(let ids) = appGroupState() { return ids }
-        return []
+        lock.lock()
+        defer { lock.unlock() }
+        if let cachedGroups { return cachedGroups }
+        let groups = readAppGroupIdentifiers()
+        cachedGroups = groups
+        return groups
     }
 
-    static func diagnosticText() -> String {
-        switch appGroupState() {
-        case .groups(let ids):
-            return ids.isEmpty ? "无（未携带 App Groups）" : ids.joined(separator: "\n")
-        case .none:
-            return "无（未携带 App Groups）"
-        case .unreadable:
-            return "读取失败（系统限制）"
-        }
-    }
-
-    private static func readAppGroupState() -> AppGroupState {
-        guard let task = mtSecTaskCreateFromSelf(nil) else { return .unreadable }
+    private static func readAppGroupIdentifiers() -> [String] {
+        guard let task = mtSecTaskCreateFromSelf(nil) else { return [] }
         var errorPtr: UnsafeMutableRawPointer?
         let value = mtSecTaskCopyValueForEntitlement(
             task,
             "com.apple.security.application-groups" as CFString,
             &errorPtr
         )
-        // 返回 NULL 且没有错误，说明签名里没有该 entitlement；返回 NULL 且带错误，说明系统不允许读取
-        if errorPtr != nil {
-            return .unreadable
-        }
-        guard let value else { return .none }
-        let ids = (value as? NSArray)?.compactMap { $0 as? String } ?? []
-        return ids.isEmpty ? .none : .groups(ids)
+        // 返回 NULL 且没有错误说明签名里没有该 entitlement；带错误或读取不到都按空处理
+        guard errorPtr == nil, let value else { return [] }
+        return (value as? NSArray)?.compactMap { $0 as? String } ?? []
     }
 }
 
@@ -103,83 +79,31 @@ private func mtSecTaskCopyValueForEntitlement(
 /// 新版把 store 固定在 App 沙盒内；只有“覆盖升级”（沙盒里已有旧安装痕迹）时才把旧 App Group 容器里的
 /// 数据库一次性复制回沙盒。全新安装 / 卸载重装（沙盒里没有任何旧痕迹）绝不迁移，避免旧记录再次回来。
 enum StoreMigrator {
-    enum Outcome: Equatable {
-        case notChecked
-        case skippedExistingStore
-        case skippedFreshInstall
-        case skippedNoAppGroups
-        case skippedNoLegacyStore
-        case migrated(source: String)
-        case failed(String)
-
-        var diagnosticText: String {
-            switch self {
-            case .notChecked:
-                return "未检查"
-            case .skippedExistingStore:
-                return "无需迁移（当前沙盒已有数据库）"
-            case .skippedFreshInstall:
-                return "无需迁移（全新安装，不读取旧容器）"
-            case .skippedNoAppGroups:
-                return "无需迁移（当前签名未携带 App Groups）"
-            case .skippedNoLegacyStore:
-                return "无需迁移（旧 App Group 容器中没有数据库）"
-            case .migrated(let source):
-                return "已从旧 App Group 容器复制到沙盒：\(source)"
-            case .failed(let reason):
-                return "迁移失败（旧数据未改动）：\(reason)"
-            }
-        }
-    }
-
     private static let fm = FileManager.default
     private static let sidecarSuffixes = ["-wal", "-shm"]
-    private static let lock = NSLock()
-    private static var storedOutcome: Outcome = .notChecked
 
-    static var lastOutcome: Outcome {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedOutcome
-    }
-
-    /// 必须在 InstallFingerprintStore.recordLaunch() 之前调用：
-    /// 全新安装时沙盒里还没有指纹文件，才能判断为“全新安装、不迁移”。
-    @discardableResult
-    static func migrateFromLegacyAppGroupIfNeeded() -> Outcome {
-        let outcome = performMigration()
-        lock.lock()
-        storedOutcome = outcome
-        lock.unlock()
-        return outcome
-    }
-
-    private static func performMigration() -> Outcome {
+    /// 必须在创建 ModelContainer 之前调用。
+    static func migrateFromLegacyAppGroupIfNeeded() {
         let sandboxStore = StorePaths.storeURL
         if fm.fileExists(atPath: sandboxStore.path) {
-            return .skippedExistingStore
+            return
         }
         guard hasLegacyInstallTrace() else {
-            return .skippedFreshInstall
+            return
         }
         let groupIds = AppEntitlements.appGroupIdentifiers()
         let candidates = legacyStoreCandidates(groupIds: groupIds)
         let existing = candidates.filter { fm.fileExists(atPath: $0.path) }
         guard let source = existing.max(by: { modificationDate(of: $0) < modificationDate(of: $1) }) else {
-            return groupIds.isEmpty ? .skippedNoAppGroups : .skippedNoLegacyStore
+            return
         }
-        do {
-            try copyStore(from: source, to: sandboxStore)
-            return .migrated(source: source.path)
-        } catch {
-            return .failed(error.localizedDescription)
-        }
+        try? copyStore(from: source, to: sandboxStore)
     }
 
-    /// 旧安装痕迹：沙盒里已有安装指纹文件，或 Photos 目录里已有照片文件。
+    /// 旧安装痕迹：沙盒里已有旧版安装指纹文件，或 Photos 目录里已有照片文件。
     /// 全新安装 / 卸载重装后沙盒为空，两者都不存在，因此不会迁移旧 App Group 数据。
     private static func hasLegacyInstallTrace() -> Bool {
-        if fm.fileExists(atPath: StorePaths.fingerprintFileURL.path) {
+        if fm.fileExists(atPath: StorePaths.legacyInstallMarkerURL.path) {
             return true
         }
         let photosDir = StorePaths.photosDirectoryURL
@@ -237,7 +161,6 @@ enum StoreMigrator {
         let existingSuffixes = suffixes.filter { suffix in
             fm.fileExists(atPath: source.path + suffix)
         }
-        // 主库文件必须存在（调用方已检查，这里再兜底一次）
         guard existingSuffixes.contains("") else {
             throw NSError(
                 domain: "MemoryTrace.StoreMigrator",

@@ -22,8 +22,42 @@ final class CameraController: NSObject, ObservableObject {
     @Published var isCapturing = false
     @Published var isTorchOn = false
 
-    /// 拍照后是否叠加时间水印（由调用方按设置赋值）
-    var watermarkEnabled = false
+    private let stateLock = NSLock()
+    private var watermarkFlag = false
+    private var torchFlag = false
+
+    /// 拍照后是否叠加时间水印（由调用方按设置赋值；加锁避免与拍照回调线程竞争）
+    var watermarkEnabled: Bool {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return watermarkFlag
+        }
+        set {
+            stateLock.lock()
+            watermarkFlag = newValue
+            stateLock.unlock()
+        }
+    }
+
+    /// 供拍照线程安全读取当前是否开启闪光灯
+    private func currentTorchState() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return torchFlag
+    }
+
+    /// 同步更新内部状态，并只在主线程刷新 @Published 属性
+    private func publishTorchState(_ value: Bool) {
+        stateLock.lock()
+        torchFlag = value
+        stateLock.unlock()
+        if Thread.isMainThread {
+            isTorchOn = value
+        } else {
+            DispatchQueue.main.async { self.isTorchOn = value }
+        }
+    }
 
     // MARK: - 授权
 
@@ -64,9 +98,9 @@ final class CameraController: NSObject, ObservableObject {
             if self.session.isRunning {
                 self.session.stopRunning()
             }
+            self.publishTorchState(false)
             DispatchQueue.main.async {
                 self.isSessionRunning = false
-                self.isTorchOn = false
             }
         }
     }
@@ -116,7 +150,7 @@ final class CameraController: NSObject, ObservableObject {
                 return
             }
             let settings = AVCapturePhotoSettings()
-            if self.isTorchOn, self.photoOutput.supportedFlashModes.contains(.on) {
+            if self.currentTorchState(), self.photoOutput.supportedFlashModes.contains(.on) {
                 settings.flashMode = .on
             }
             self.photoOutput.capturePhoto(with: settings, delegate: self)
@@ -143,7 +177,7 @@ final class CameraController: NSObject, ObservableObject {
             }
             self.applyPortraitRotation()
             self.session.commitConfiguration()
-            DispatchQueue.main.async { self.isTorchOn = false }
+            self.publishTorchState(false)
         }
     }
 
@@ -154,7 +188,7 @@ final class CameraController: NSObject, ObservableObject {
             try device.lockForConfiguration()
             device.torchMode = newValue ? .on : .off
             device.unlockForConfiguration()
-            isTorchOn = newValue
+            publishTorchState(newValue)
         } catch {
             // 设备不支持时保持原状
         }

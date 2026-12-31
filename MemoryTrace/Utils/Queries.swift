@@ -18,7 +18,12 @@ enum Queries {
         all.first { record in
             guard record.source == .checklist, record.checklistId == item.checklistId else { return false }
             guard calendar.isDate(record.capturedAt, inSameDayAs: day) else { return false }
-            return record.checklistItemId == item.id || record.title == item.name
+            // 有事项 id 的记录只按 id 匹配，避免同清单里两个同名事项共用一条确认；
+            // 仅对旧版没有 checklistItemId 的记录才退回按名称匹配
+            if let recordItemId = record.checklistItemId {
+                return recordItemId == item.id
+            }
+            return record.title == item.name
         }
     }
 

@@ -107,11 +107,14 @@ enum PhotoStore {
         }
     }
 
-    /// 从备份目录拷贝照片进来（覆盖同名文件）
-    static func copy(from source: URL, fileName: String) {
+    /// 从备份目录拷贝照片进来（覆盖同名文件）；失败会抛出错误，让恢复流程回滚原数据
+    static func copy(from source: URL, fileName: String) throws {
         let destination = primaryURL(for: fileName)
-        try? fileManager.removeItem(at: destination)
-        try? fileManager.copyItem(at: source, to: destination)
+        let fm = fileManager
+        if fm.fileExists(atPath: destination.path) {
+            try fm.removeItem(at: destination)
+        }
+        try fm.copyItem(at: source, to: destination)
     }
 
     // MARK: - 备份恢复用的照片暂存 / 回滚（不直接删除原始文件）
@@ -163,11 +166,5 @@ enum PhotoStore {
     /// 恢复成功后删除回滚目录里的旧照片
     static func discardDetachedPhotos(at root: URL) {
         try? fileManager.removeItem(at: root)
-    }
-
-    /// 诊断用：照片文件数
-    static var primaryPhotoCount: Int {
-        let names = (try? fileManager.contentsOfDirectory(atPath: supportDirectory.path)) ?? []
-        return names.filter { !$0.hasPrefix(".") }.count
     }
 }

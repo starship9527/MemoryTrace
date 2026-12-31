@@ -54,7 +54,7 @@ struct CameraDeniedView: View {
                     UIApplication.shared.open(url)
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
             .controlSize(.large)
             .padding(.top, 4)
         }

@@ -288,7 +288,6 @@ struct RecordView: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.tint(accent).interactive(), in: Circle())
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
         .padding(.trailing, 22)
         .padding(.bottom, 18)
         .accessibilityLabel("随手拍")

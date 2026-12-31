@@ -145,7 +145,8 @@ struct SwipeActionRow<Content: View>: View {
             }
         }
         .onDisappear {
-            triggerTask?.cancel()
+            // 不复位 triggerTask：用户已经完成第二段左滑并松手时，即使页面刚好切走也应执行操作；
+            // 新的拖动会在 beginDrag 中取消旧任务
             if isDragging {
                 isDragging = false
                 onDraggingChange?(false)

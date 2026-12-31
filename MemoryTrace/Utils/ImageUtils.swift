@@ -3,7 +3,12 @@ import UIKit
 enum ImageUtils {
     /// 把日期时间水印印在照片左下角（拍摄时按设置调用）
     static func addTimestamp(to image: UIImage, date: Date) -> UIImage {
-        let text = Fmt.watermark.string(from: date)
+        // 拍照回调可能不在主线程，这里用独立 formatter，避免共享的静态 DateFormatter 产生数据竞争
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let text = formatter.string(from: date)
         let brand = "记忆回溯"
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale

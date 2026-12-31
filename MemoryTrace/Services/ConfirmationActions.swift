@@ -25,8 +25,13 @@ enum ConfirmationActions {
                 context.delete(completion)
             }
         }
-        try? context.save()
-        PhotoStore.delete(fileName)
+        do {
+            try context.save()
+            PhotoStore.delete(fileName)
+        } catch {
+            // 保存失败时撤销 context 里的删除，照片也保留，避免出现“记录还在但照片没了”
+            context.rollback()
+        }
     }
 
     /// 清单页把某个事项重置回「未拍照」：删掉今天这个事项的确认记录（连同照片）

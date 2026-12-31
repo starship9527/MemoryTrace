@@ -81,16 +81,28 @@ struct ConfirmView: View {
             } label: {
                 Label("重拍", systemImage: "arrow.counterclockwise")
                     .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Capsule())
             .accessibilityLabel("重拍照片")
 
             Spacer()
 
-            Button("取消") {
+            Button {
                 nameFieldFocused = false
                 onFinished()
+            } label: {
+                Text("取消")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .contentShape(Capsule())
             }
-            .font(.subheadline.weight(.medium))
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Capsule())
         }
         .padding(.horizontal, 24)
         .padding(.top, 6)
@@ -112,7 +124,7 @@ struct ConfirmView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(.black.opacity(0.45), in: Capsule())
+                    .glassEffect(.clear.tint(.black.opacity(0.26)), in: Capsule())
                     .padding(12)
             }
     }
@@ -149,28 +161,36 @@ struct ConfirmView: View {
             selectedPresetId = preset.id
             Haptics.impact(.light)
         } label: {
-            HStack(spacing: 6) {
-                if !preset.emoji.isEmpty {
-                    Text(preset.emoji)
+            Group {
+                if isSelected {
+                    presetChipLabel(preset, isSelected: true)
+                        .background(accent, in: Capsule())
+                } else {
+                    presetChipLabel(preset, isSelected: false)
+                        .glassEffect(.regular.interactive(), in: Capsule())
                 }
-                Text(preset.name)
             }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(isSelected ? Color.contrastingText(on: accentHex) : Color.primary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                isSelected ? accent : Color(.secondarySystemGroupedBackground),
-                in: Capsule()
-            )
             .overlay(
                 Capsule()
-                    .stroke(isSelected ? Color.clear : Color(.separator).opacity(0.7), lineWidth: 1)
+                    .stroke(isSelected ? Color.clear : Color(.separator).opacity(0.45), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(preset.name)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func presetChipLabel(_ preset: PresetItem, isSelected: Bool) -> some View {
+        HStack(spacing: 6) {
+            if !preset.emoji.isEmpty {
+                Text(preset.emoji)
+            }
+            Text(preset.name)
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(isSelected ? Color.contrastingText(on: accentHex) : Color.primary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     // MARK: - 手动输入
@@ -187,14 +207,7 @@ struct ConfirmView: View {
         .font(.body)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .background(
-            Color(.secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color(.separator).opacity(0.5), lineWidth: 1)
-        )
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     // MARK: - 保存按钮（玻璃主按钮）
@@ -241,6 +254,8 @@ struct ConfirmView: View {
         do {
             try modelContext.save()
         } catch {
+            modelContext.delete(record)
+            PhotoStore.delete(fileName)
             saveFailed = true
             return
         }

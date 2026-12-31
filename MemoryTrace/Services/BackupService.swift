@@ -461,7 +461,7 @@ enum BackupService {
             try wipeDatabase(context: context)
             // 恢复的照片统一写入新目录 Application Support/Photos，保留原文件名
             for (fileName, staged) in stagedPhotos {
-                PhotoStore.copy(from: staged, fileName: fileName)
+                try PhotoStore.copy(from: staged, fileName: fileName)
             }
             insert(backup, into: context)
             try context.save()
@@ -504,6 +504,24 @@ enum BackupService {
     static func wipeAll(context: ModelContext) throws {
         try wipeDatabase(context: context)
         PhotoStore.deleteAll()
+        resetSettings()
+    }
+
+    /// 清空数据时一并恢复默认设置并取消已排程的每日提醒，保证“清空全部数据”名副其实
+    private static func resetSettings() {
+        let defaults = UserDefaults.standard
+        let keys = [
+            AppSettings.watermarkKey,
+            AppSettings.reminderEnabledKey,
+            AppSettings.reminderMinutesKey,
+            AppSettings.accentColorKey,
+            AppSettings.checklistAccentKey,
+            AppSettings.appearanceKey
+        ]
+        for key in keys {
+            defaults.removeObject(forKey: key)
+        }
+        NotificationService.cancel()
     }
 
     // MARK: - 辅助

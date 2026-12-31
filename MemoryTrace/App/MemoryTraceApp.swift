@@ -6,11 +6,9 @@ struct MemoryTraceApp: App {
     private let container: ModelContainer
 
     init() {
-        // 必须早于 InstallFingerprintStore.recordLaunch()：全新安装时沙盒里还没有指纹文件，
-        // 才能正确判断为“全新安装、不迁移旧 App Group 数据”。
+        // 仅在“覆盖升级”（沙盒里已有旧版安装痕迹）时，把旧 App Group 容器里的数据库一次性复制回沙盒；
+        // 全新安装 / 卸载重装时沙盒为空，不会读取旧容器。
         StoreMigrator.migrateFromLegacyAppGroupIfNeeded()
-        // 安装指纹仅用于诊断展示：只读写诊断信息，不会据此删除任何数据
-        _ = InstallFingerprintStore.recordLaunch()
         do {
             let schema = Schema([
                 PresetItem.self,

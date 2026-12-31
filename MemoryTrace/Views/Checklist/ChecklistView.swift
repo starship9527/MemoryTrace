@@ -142,30 +142,24 @@ struct ChecklistView: View {
                             selectedId = checklist.id
                         }
                     } label: {
-                        HStack(spacing: 6) {
-                            Text(displayEmoji(checklist.emoji, name: checklist.name, fallback: "📋"))
-                            Text(checklist.name)
+                        Group {
+                            if isSelected {
+                                checklistChipLabel(checklist, isSelected: true, finished: finished)
+                                    .background(finished ? Color.green : checklistAccent, in: Capsule())
+                            } else if finished {
+                                checklistChipLabel(checklist, isSelected: false, finished: true)
+                                    .background(Color.green.opacity(0.15), in: Capsule())
+                            } else {
+                                checklistChipLabel(checklist, isSelected: false, finished: false)
+                                    .glassEffect(.regular.interactive(), in: Capsule())
+                            }
                         }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(
-                            isSelected
-                                ? (finished ? Color.white : Color.contrastingText(on: checklistHex))
-                                : (finished ? Color.green : Color.primary)
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(
-                            isSelected
-                                ? (finished ? Color.green : checklistAccent)
-                                : (finished ? Color.green.opacity(0.15) : Color(.secondarySystemGroupedBackground)),
-                            in: Capsule()
-                        )
                         .overlay(
                             Capsule()
                                 .stroke(
                                     isSelected
                                         ? Color.clear
-                                        : (finished ? Color.green.opacity(0.55) : Color(.separator).opacity(0.6)),
+                                        : (finished ? Color.green.opacity(0.55) : Color(.separator).opacity(0.5)),
                                     lineWidth: 1
                                 )
                         )
@@ -183,17 +177,30 @@ struct ChecklistView: View {
                         .font(.footnote.weight(.bold))
                         .foregroundStyle(checklistAccentText)
                         .frame(width: 34, height: 34)
-                        .background(Color(.secondarySystemGroupedBackground), in: Circle())
-                        .overlay(
-                            Circle().stroke(Color(.separator).opacity(0.6), lineWidth: 1)
-                        )
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
                 .accessibilityLabel("新增清单")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 2)
         }
+    }
+
+    private func checklistChipLabel(_ checklist: Checklist, isSelected: Bool, finished: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(displayEmoji(checklist.emoji, name: checklist.name, fallback: "📋"))
+            Text(checklist.name)
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(
+            isSelected
+                ? (finished ? Color.white : Color.contrastingText(on: checklistHex))
+                : (finished ? Color.green : Color.primary)
+        )
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 
     // MARK: - 清单内容
@@ -412,7 +419,6 @@ struct ChecklistView: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.tint(checklistAccent).interactive(), in: Circle())
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
         .padding(.trailing, 22)
         .padding(.bottom, 18)
         .accessibilityLabel("连续拍照确认「\(checklist.name)」")
@@ -489,7 +495,7 @@ struct ChecklistView: View {
             } label: {
                 Label("新建清单", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
             .controlSize(.large)
         }
         .padding(24)

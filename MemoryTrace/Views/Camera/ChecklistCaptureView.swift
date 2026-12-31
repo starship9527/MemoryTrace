@@ -184,27 +184,15 @@ struct ChecklistCaptureFlow: View {
         return Button {
             select(item)
         } label: {
-            HStack(spacing: 4) {
-                if isDone {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(isCurrent ? Color.contrastingText(on: checklistHex) : Color.green)
+            Group {
+                if isCurrent {
+                    chipLabel(item, isDone: isDone, isCurrent: true)
+                        .background(accent, in: Capsule())
+                } else {
+                    chipLabel(item, isDone: isDone, isCurrent: false)
+                        .glassEffect(.clear.tint(.black.opacity(0.22)).interactive(), in: Capsule())
                 }
-                Text(item.name)
-                    .font(.footnote.weight(isCurrent ? .bold : .medium))
-                    .lineLimit(1)
             }
-            .foregroundStyle(
-                isCurrent
-                    ? Color.contrastingText(on: checklistHex)
-                    : Color.white.opacity(isDone ? 0.72 : 0.92)
-            )
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(
-                isCurrent ? accent : Color.black.opacity(0.36),
-                in: Capsule()
-            )
             .overlay(
                 Capsule()
                     .stroke(isDone && !isCurrent ? Color.green.opacity(0.7) : Color.clear, lineWidth: 1)
@@ -215,6 +203,26 @@ struct ChecklistCaptureFlow: View {
         .disabled(camera.isCapturing)
         .accessibilityLabel("\(item.name)\(isDone ? "，已确认" : (isCurrent ? "，当前事项" : "，待确认"))")
         .accessibilityHint(isDone ? "轻点切换到该事项重新拍摄" : "轻点切换到该事项")
+    }
+
+    private func chipLabel(_ item: ChecklistItem, isDone: Bool, isCurrent: Bool) -> some View {
+        HStack(spacing: 4) {
+            if isDone {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(isCurrent ? Color.contrastingText(on: checklistHex) : Color.green)
+            }
+            Text(item.name)
+                .font(.footnote.weight(isCurrent ? .bold : .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(
+            isCurrent
+                ? Color.contrastingText(on: checklistHex)
+                : Color.white.opacity(isDone ? 0.78 : 0.94)
+        )
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
     }
 
     /// 点击顶部胶囊切换当前事项（已确认的也可切过去重拍）
@@ -273,7 +281,10 @@ struct ChecklistCaptureFlow: View {
             if let checklist {
                 Text("\(checklist.emoji) \(checklist.name) · 拍完自动下一项")
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .glassEffect(.clear.tint(.black.opacity(0.22)), in: Capsule())
             }
         }
         .padding(.bottom, 24)
@@ -311,29 +322,56 @@ struct ChecklistCaptureFlow: View {
                 Haptics.warning()
                 return
             }
-            guard let fileName = try? PhotoStore.save(image) else {
+            let fileName: String
+            do {
+                fileName = try PhotoStore.save(image)
+            } catch {
                 Haptics.warning()
                 return
             }
-            saveConfirmation(fileName: fileName, for: item, checklist: checklist, date: captureDate)
-            advance(from: item)
+            if saveConfirmation(fileName: fileName, for: item, checklist: checklist, date: captureDate) {
+                advance(from: item)
+            } else {
+                // 保存失败：删掉刚写入的新照片，停留在当前事项，不误切到下一项
+                PhotoStore.delete(fileName)
+                Haptics.warning()
+            }
         }
     }
 
-    /// 清单事项确认：当天已有记录则覆盖（保留最近一次），否则新增
-    private func saveConfirmation(fileName: String, for item: ChecklistItem, checklist: Checklist, date: Date) {
+    /// 清单事项确认：当天已有记录则覆盖（保留最近一次），否则新增。
+    /// 先确认数据库保存成功，再删除被覆盖的旧照片；失败时恢复原有字段并返回 false。
+    @discardableResult
+    private func saveConfirmation(fileName: String, for item: ChecklistItem, checklist: Checklist, date: Date) -> Bool {
         let records = (try? modelContext.fetch(FetchDescriptor<Confirmation>())) ?? []
         if let existing = Queries.todayConfirmation(for: item, in: records, on: date) {
             let oldFileName = existing.photoFileName
+            let oldTitle = existing.title
+            let oldCapturedAt = existing.capturedAt
+            let oldSourceRaw = existing.sourceRaw
+            let oldChecklistId = existing.checklistId
+            let oldChecklistItemId = existing.checklistItemId
             existing.title = item.name
             existing.photoFileName = fileName
             existing.capturedAt = date
             existing.sourceRaw = ConfirmationSource.checklist.rawValue
             existing.checklistId = checklist.id
             existing.checklistItemId = item.id
+            do {
+                try modelContext.save()
+            } catch {
+                existing.title = oldTitle
+                existing.photoFileName = oldFileName
+                existing.capturedAt = oldCapturedAt
+                existing.sourceRaw = oldSourceRaw
+                existing.checklistId = oldChecklistId
+                existing.checklistItemId = oldChecklistItemId
+                return false
+            }
             if oldFileName != fileName {
                 PhotoStore.delete(oldFileName)
             }
+            return true
         } else {
             let record = Confirmation(
                 title: item.name,
@@ -344,8 +382,14 @@ struct ChecklistCaptureFlow: View {
                 checklistItemId: item.id
             )
             modelContext.insert(record)
+            do {
+                try modelContext.save()
+                return true
+            } catch {
+                modelContext.delete(record)
+                return false
+            }
         }
-        try? modelContext.save()
     }
 
     /// 拍完一项后：若它是未确认事项则从待拍列表移除；

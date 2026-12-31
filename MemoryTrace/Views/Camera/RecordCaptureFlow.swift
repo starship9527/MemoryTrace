@@ -164,7 +164,7 @@ struct RecordCaptureFlow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .background(.black.opacity(0.32), in: Capsule())
+        .glassEffect(.clear.tint(.black.opacity(0.22)), in: Capsule())
         .animation(.snappy, value: mode)
         .allowsHitTesting(false)
         .accessibilityLabel("当前模式：\(mode.title)")

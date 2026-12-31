@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import UniformTypeIdentifiers
 
 /// 设置 → 更多 → 数据管理（导出 / 恢复 / 清空），单独成页避免误触
 struct DataManagementView: View {
@@ -105,73 +104,6 @@ struct DataManagementView: View {
             } footer: {
                 Text("App 启动时只会检查并提示照片缺失，不会自动删除任何记录。只有你在这里手动确认后才会清理缺图记录，文字、名称等内容仍会保留在其余记录中。")
             }
-
-            Section {
-                diagnosticRow("Bundle ID", value: Bundle.main.bundleIdentifier ?? "未知")
-                diagnosticRow(
-                    "版本 / Build",
-                    value: "\(InstallFingerprintStore.currentVersion) (\(InstallFingerprintStore.currentBuild))"
-                )
-                diagnosticRow(
-                    "数据库路径",
-                    value: modelContext.container.configurations.first?.url.path ?? "未知"
-                )
-                diagnosticRow("当前签名 App Groups", value: AppEntitlements.diagnosticText())
-                diagnosticRow("旧库迁移（本次启动）", value: StoreMigrator.lastOutcome.diagnosticText)
-                if let snapshot = InstallFingerprintStore.latestSnapshot() {
-                    diagnosticRow(
-                        "本次启动记录",
-                        value: snapshot.isFirstRecorded ? "首次记录" : "第 \(snapshot.record.launchCount) 次启动"
-                    )
-                    diagnosticRow(
-                        "安装包容器 UUID（当前）",
-                        value: snapshot.record.current.bundleContainerId ?? "无法解析"
-                    )
-                    diagnosticRow(
-                        "安装包容器 UUID（上次不同安装）",
-                        value: snapshot.record.previous?.bundleContainerId ?? "无记录"
-                    )
-                    diagnosticRow(
-                        "数据容器 UUID（当前）",
-                        value: snapshot.record.current.dataContainerId ?? "无法解析"
-                    )
-                    diagnosticRow(
-                        "数据容器 UUID（上次不同安装）",
-                        value: snapshot.record.previous?.dataContainerId ?? "无记录"
-                    )
-                    diagnosticRow(
-                        "安装包容器是否变化（辅助）",
-                        value: changeText(snapshot.bundleContainerChanged)
-                    )
-                    diagnosticRow(
-                        "数据容器是否变化（辅助）",
-                        value: changeText(snapshot.dataContainerChanged)
-                    )
-                    diagnosticRow(
-                        "Build 是否变化（辅助）",
-                        value: changeText(snapshot.buildChanged)
-                    )
-                    diagnosticRow(
-                        "首次记录时间",
-                        value: Fmt.full.string(from: snapshot.record.firstRecordedAt)
-                    )
-                    diagnosticRow(
-                        "最近启动时间",
-                        value: Fmt.full.string(from: snapshot.record.lastRecordedAt)
-                    )
-                } else {
-                    Text("尚无安装指纹记录")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                diagnosticRow("照片缺失记录", value: "\(missingRecords.count) 条")
-                diagnosticRow("照片文件数", value: "\(PhotoStore.primaryPhotoCount) 张")
-                diagnosticRow("照片目录", value: PhotoStore.supportDirectory.path)
-            } header: {
-                Text("存储与安装诊断")
-            } footer: {
-                Text("安装指纹与容器 UUID 仅用于诊断展示，帮助在真机上核实覆盖安装 / 重装时的实际行为；App 不会仅凭这些信息自动删除任何数据。数据库路径用于确认 SwiftData 实际使用的容器：正常情况下应在 App 沙盒的 Library/Application Support 下；若显示在 Containers/Shared/AppGroup 下，说明第三方签名注入了 App Groups。")
-            }
         }
         .navigationTitle("数据管理")
         .navigationBarTitleDisplayMode(.inline)
@@ -244,28 +176,6 @@ struct DataManagementView: View {
         } else {
             alertInfo = AlertInfo(title: "无需清理", message: "当前没有照片缺失的记录。")
         }
-    }
-
-    private func changeText(_ value: Bool?) -> String {
-        switch value {
-        case .some(true): return "是"
-        case .some(false): return "否"
-        case .none: return "未知（首次记录或无法解析）"
-        }
-    }
-
-    private func diagnosticRow(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.monospaced())
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-        }
-        .padding(.vertical, 2)
     }
 
     private func performWipe() {
@@ -355,8 +265,7 @@ struct ExportSheet: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
-                // 导出面板属于内容层：用普通实心强调按钮，不用玻璃
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .tint(Color(hex: accentHex))
                 .padding(.horizontal, 24)

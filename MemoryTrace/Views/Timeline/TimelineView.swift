@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UIKit
 
 /// 动态页：统计、月历、所选日期的完成卡片与确认记录（倒序，可搜索）
 struct TimelinePageView: View {
@@ -20,6 +21,8 @@ struct TimelinePageView: View {
     @State private var renameTargetId: UUID?
     @State private var renameText = ""
     @State private var rowSwipeActive = false
+    /// 是否跟随“今天”：用户没手动切到别的日期时，跨过 0 点自动把选中日期切到新的一天
+    @State private var followToday = true
     @Namespace private var photoNamespace
 
     private var accent: Color { Color(hex: accentHex) }
@@ -81,8 +84,14 @@ struct TimelinePageView: View {
                 // 搜索筛选掉展开中的行时先收起，避免筛选恢复后该行带着展开状态重新出现
                 openRecordId = nil
             }
-            .onChange(of: selectedDate) { _, _ in
+            .onChange(of: selectedDate) { _, newValue in
+                followToday = Calendar.current.isDateInToday(newValue)
                 openRecordId = nil
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                if followToday {
+                    selectedDate = Calendar.current.startOfDay(for: Date())
+                }
             }
             .onDisappear {
                 openRecordId = nil
@@ -267,7 +276,7 @@ struct TimelinePageView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color(.tertiarySystemFill), in: Capsule())
+        .glassEffect(.regular.interactive(), in: Capsule())
     }
 
     private func timelineRow(_ record: Confirmation) -> some View {

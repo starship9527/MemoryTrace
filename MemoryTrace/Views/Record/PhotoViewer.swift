@@ -132,10 +132,12 @@ struct PhotoViewer: View {
                         .foregroundStyle(.white)
                     Text(Fmt.full.string(from: item.date))
                         .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(.white.opacity(0.86))
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .glassEffect(.clear.tint(.black.opacity(0.24)), in: Capsule())
                 .padding(.bottom, 26)
-                .shadow(color: .black.opacity(0.6), radius: 8, y: 1)
             }
         }
         .confirmationDialog("删除这条确认记录？", isPresented: $showDeleteDialog, titleVisibility: .visible) {

@@ -67,10 +67,10 @@ struct MonthCalendarView: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(accent)
                 .frame(width: 34, height: 34)
-                .background(Color(.tertiarySystemFill), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
         .accessibilityLabel(label)
     }
 
