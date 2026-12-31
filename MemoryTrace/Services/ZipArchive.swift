@@ -272,8 +272,20 @@ enum ZipArchive {
             }
 
             let isDirectory = rawName.hasSuffix("/")
-            let components = try safePathComponents(rawName, isDirectory: isDirectory)
+            // 不安全的条目直接跳过、绝不写入磁盘（防路径穿越）；常见压缩工具附加的
+            // `./` 前缀、反斜杠分隔、`__MACOSX`、`._xxx`、`.DS_Store` 等会被规范化或忽略，
+            // 不再因为一个无关条目导致整个备份无法恢复
+            guard let components = sanitizedPathComponents(rawName, isDirectory: isDirectory) else {
+                continue
+            }
+            guard !isIrrelevantSystemEntry(components) else {
+                continue
+            }
             let relativePath = components.joined(separator: "/")
+            if isDirectory {
+                // 目录不用单独创建，写文件时会自动建父目录；跳过目录条目可兼容重复目录项的压缩工具
+                continue
+            }
             guard !seenPaths.contains(relativePath) else {
                 throw ZipError.duplicateEntry(relativePath)
             }
@@ -283,10 +295,6 @@ enum ZipArchive {
             let targetPath = target.standardizedFileURL.path
             guard targetPath.hasPrefix(destinationPath + "/") else {
                 throw ZipError.pathTraversal(rawName)
-            }
-            if isDirectory {
-                try fm.createDirectory(at: target, withIntermediateDirectories: true)
-                continue
             }
 
             let compressedSize = UInt64(compSize32)
@@ -339,26 +347,34 @@ enum ZipArchive {
 
     // MARK: - 校验辅助
 
-    private static func safePathComponents(_ rawName: String, isDirectory: Bool) throws -> [String] {
-        guard !rawName.isEmpty, !rawName.contains("\0"), !rawName.contains("\\"), !rawName.contains(":") else {
-            throw ZipError.pathTraversal(rawName)
+    /// 规范化条目路径：允许 `./` 前缀、重复斜杠、Windows 反斜杠；遇到 `..`、绝对路径、
+    /// 盘符冒号、空字节等不安全内容返回 nil（调用方直接跳过，不会写入磁盘）
+    private static func sanitizedPathComponents(_ rawName: String, isDirectory: Bool) -> [String]? {
+        guard !rawName.isEmpty, !rawName.contains("\0"), !rawName.contains(":") else {
+            return nil
         }
-        guard !rawName.hasPrefix("/") else {
-            throw ZipError.pathTraversal(rawName)
-        }
-        let stripped = isDirectory ? String(rawName.dropLast()) : rawName
+        let unified = rawName.replacingOccurrences(of: "\\", with: "/")
+        // 去掉开头的 `/`（部分压缩工具会写入绝对路径风格）；后续仍会校验目标必须位于解压目录内
+        let trimmedLeading = String(unified.drop(while: { $0 == "/" }))
+        let stripped = isDirectory && trimmedLeading.hasSuffix("/")
+            ? String(trimmedLeading.dropLast())
+            : trimmedLeading
         let parts = stripped.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard !parts.isEmpty else {
-            throw ZipError.pathTraversal(rawName)
-        }
         var result: [String] = []
         for part in parts {
-            if part.isEmpty || part == "." || part == ".." {
-                throw ZipError.pathTraversal(rawName)
-            }
+            if part.isEmpty || part == "." { continue }
+            if part == ".." { return nil }
             result.append(part)
         }
-        return result
+        return result.isEmpty ? nil : result
+    }
+
+    /// 压缩工具自动附带、与备份内容无关的系统条目
+    private static func isIrrelevantSystemEntry(_ components: [String]) -> Bool {
+        guard let first = components.first, let last = components.last else { return true }
+        if first == "__MACOSX" { return true }
+        if last == ".DS_Store" || last == "Thumbs.db" || last.hasPrefix("._") { return true }
+        return false
     }
 
     private static func inflate(_ compressed: Data, uncompressedSize: Int, name: String) throws -> Data {
