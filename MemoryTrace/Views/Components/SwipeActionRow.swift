@@ -27,9 +27,6 @@ struct SwipeActionRow<Content: View>: View {
     let actions: [SwipeAction]
     /// 开始 / 结束横向拖动时回调，页面可据此临时关闭纵向滚动
     var onDraggingChange: ((Bool) -> Void)? = nil
-    /// 列表内容距屏幕左右边缘的留白（列表统一为 20）：最右侧操作按钮向右延伸到屏幕边缘，
-    /// 去掉按钮外侧的灰色页边距；按钮内容区域宽度不变
-    var edgeBleed: CGFloat = 20
     @ViewBuilder var content: () -> Content
 
     @State private var offset: CGFloat = 0
@@ -98,12 +95,11 @@ struct SwipeActionRow<Content: View>: View {
             // 点击时不会被上层卡片的手势挡住
             HStack(spacing: actionSpacing) {
                 ForEach(actions.indices, id: \.self) { index in
-                    let isRightmost = index == actions.count - 1
                     SwipeActionButton(
                         action: actions[index],
                         delay: Double((actions.count - 1) - index) * 0.055,
                         isRevealed: isRevealed(index: index),
-                        width: actionWidth + (isRightmost ? edgeBleed : 0),
+                        width: actionWidth,
                         height: max(rowHeight, 1)
                     ) {
                         guard !isDragging else { return }
@@ -116,12 +112,9 @@ struct SwipeActionRow<Content: View>: View {
                     }
                 }
             }
-            .frame(width: totalActionsWidth + edgeBleed, height: max(rowHeight, 1))
-            .frame(width: max(-offset, 1) + edgeBleed, height: max(rowHeight, 1), alignment: .trailing)
-            // 先裁切再向右偏移：如果先 offset 再 clip，最右侧按钮延伸出去的 20pt 会被裁掉，
-            // 导致右侧圆角被切平、变成两个直角
+            .frame(width: totalActionsWidth, height: max(rowHeight, 1))
+            .frame(width: max(-offset, 1), height: max(rowHeight, 1), alignment: .trailing)
             .clipped()
-            .offset(x: edgeBleed)
             .opacity(offset < -0.5 ? 1 : 0)
             .allowsHitTesting(offset <= -(openDistance - 1) && !isDragging)
             .zIndex(1)
