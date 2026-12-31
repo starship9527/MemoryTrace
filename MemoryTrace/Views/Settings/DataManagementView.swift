@@ -61,7 +61,7 @@ struct DataManagementView: View {
             } header: {
                 Text("数据管理")
             } footer: {
-                Text("导出内容为一个文件夹（backup.json + 全部照片），可通过隔空投送或「存储到文件」保存。恢复会覆盖当前全部数据，请谨慎操作。")
+                Text("导出内容为单个 ZIP 文件（manifest.json + records.json + Photos 全部照片原图），可通过隔空投送或「存储到文件」保存。恢复时选择该 ZIP 文件即可，同时兼容旧版备份文件夹；恢复会覆盖当前全部数据，请谨慎操作。")
             }
 
             Section {
@@ -173,7 +173,7 @@ struct DataManagementView: View {
         }
         .fileImporter(
             isPresented: $showImporter,
-            allowedContentTypes: [.folder],
+            allowedContentTypes: [.zip, .folder],
             allowsMultipleSelection: false
         ) { result in
             switch result {
@@ -190,7 +190,7 @@ struct DataManagementView: View {
 
     private func exportData() {
         do {
-            let url = try BackupService.exportAll(context: modelContext)
+            let url = try BackupService.exportBackup(context: modelContext)
             exportURL = url
             showExportSheet = true
         } catch {
@@ -208,7 +208,7 @@ struct DataManagementView: View {
             }
         }
         do {
-            let count = try BackupService.restore(from: url, context: modelContext)
+            let count = try BackupService.importBackup(from: url, context: modelContext)
             Haptics.success()
             alertInfo = AlertInfo(title: "恢复完成", message: "已恢复 \(count) 条确认记录。")
         } catch {
@@ -289,7 +289,7 @@ struct AboutView: View {
 
     private var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "2"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
         return "\(version) (\(build))"
     }
 
@@ -329,7 +329,7 @@ struct ExportSheet: View {
                         .padding(.horizontal, 24)
 
                     ShareLink(item: url) {
-                        Label("分享备份文件夹", systemImage: "square.and.arrow.up")
+                        Label("分享或存储备份 ZIP", systemImage: "square.and.arrow.up")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
@@ -341,7 +341,7 @@ struct ExportSheet: View {
                     .padding(.horizontal, 24)
                 }
 
-                Text("包含 backup.json 与全部照片，可通过隔空投送或「存储到文件」保存。")
+                Text("ZIP 内包含 manifest.json、records.json 与 Photos 全部照片原图，可通过隔空投送、微信或「存储到文件」保存。恢复时请在 App 内选择这个 .zip 文件。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
