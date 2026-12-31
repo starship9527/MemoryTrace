@@ -74,6 +74,12 @@ struct ChecklistView: View {
                         .ignoresSafeArea()
                 }
             }
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    // 点页面任意空白 / 其他区域都收起展开的左滑行
+                    NotificationCenter.default.post(name: .collapseSwipeRows, object: nil)
+                }
+            )
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 applyPendingFocus()
@@ -89,6 +95,7 @@ struct ChecklistView: View {
             .onChange(of: effectiveSelectedId) { _, _ in
                 openItemId = nil
                 rowSwipeActive = false
+                NotificationCenter.default.post(name: .collapseSwipeRows, object: nil)
             }
             .onDisappear {
                 fireworksTask?.cancel()

@@ -44,6 +44,10 @@ struct RootView: View {
         .onChange(of: allConfirmations.count) { _, _ in
             promptMissingPhotosIfNeeded()
         }
+        .onChange(of: router.selectedTab) { _, _ in
+            // 切到别的页签时收起所有展开的左滑行
+            NotificationCenter.default.post(name: .collapseSwipeRows, object: nil)
+        }
         .alert("发现 \(missingPhotos.count) 条记录的照片缺失", isPresented: $showMissingPhotosAlert) {
             Button("稍后处理", role: .cancel) { }
             Button("清理缺失照片的记录…", role: .destructive) {

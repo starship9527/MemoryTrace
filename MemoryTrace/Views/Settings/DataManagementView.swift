@@ -9,7 +9,7 @@ struct DataManagementView: View {
 
     @State private var alertInfo: AlertInfo?
     @State private var exportItem: ExportResult?
-    @State private var showImporter = false
+    @State private var showDocumentPicker = false
     @State private var pendingRestoreURL: URL?
     @State private var pendingRestoreAccess = false
     @State private var showRestoreConfirm = false
@@ -30,9 +30,34 @@ struct DataManagementView: View {
                 }
 
                 Button {
-                    showImporter = true
+                    showDocumentPicker = true
                 } label: {
                     Label("从备份恢复", systemImage: "arrow.down.doc")
+                }
+                .sheet(
+                    isPresented: $showDocumentPicker,
+                    onDismiss: {
+                        // 文件选择器收起后，如果已选到文件，稍等再弹覆盖确认，避免弹窗被关闭动画吞掉
+                        guard pendingRestoreURL != nil else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            if pendingRestoreURL != nil {
+                                showRestoreConfirm = true
+                            }
+                        }
+                    }
+                ) {
+                    ZipDocumentPicker(
+                        onPicked: { url in
+                            releasePendingRestore()
+                            pendingRestoreAccess = url.startAccessingSecurityScopedResource()
+                            pendingRestoreURL = url
+                            showDocumentPicker = false
+                        },
+                        onCancel: {
+                            showDocumentPicker = false
+                        }
+                    )
+                    .ignoresSafeArea()
                 }
 
                 Button(role: .destructive) {
@@ -163,32 +188,10 @@ struct DataManagementView: View {
             Button("恢复并覆盖", role: .destructive) { performRestore() }
             Button("取消", role: .cancel) { releasePendingRestore() }
         } message: {
-            Text("将用所选备份文件中的记录与照片替换当前全部数据；如果恢复失败，原有数据会保留。")
-        }
-        .fileImporter(
-            isPresented: $showImporter,
-            // 不使用 [.zip, .folder]：同时允许文件夹时系统文件选择器会进入目录选择模式，
-            // 导致 ZIP 变灰无法选中。这里放宽为任意文件，选完后再由 BackupService 严格校验 ZIP 结构与内容。
-            allowedContentTypes: [.data],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    // 文件选择器返回后立刻取得安全访问权限，避免关闭选择器后选中的文件无法读取
-                    releasePendingRestore()
-                    pendingRestoreAccess = url.startAccessingSecurityScopedResource()
-                    pendingRestoreURL = url
-                    // 等文件选择器完全收起后再弹二次确认，避免与选择器关闭动画冲突导致弹窗不显示
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        if pendingRestoreURL != nil {
-                            showRestoreConfirm = true
-                        }
-                    }
-                }
-            case .failure(let error):
-                if (error as? CocoaError)?.code == .userCancelled { return }
-                alertInfo = AlertInfo(title: "无法读取备份", message: error.localizedDescription)
+            if let url = pendingRestoreURL {
+                Text("将用「\(url.lastPathComponent)」中的记录与照片替换当前全部数据；如果恢复失败，原有数据会保留。")
+            } else {
+                Text("将用所选备份文件中的记录与照片替换当前全部数据；如果恢复失败，原有数据会保留。")
             }
         }
     }
@@ -296,7 +299,7 @@ struct AboutView: View {
 
     private var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "5"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "6"
         return "\(version) (\(build))"
     }
 

@@ -46,6 +46,12 @@ struct RecordView: View {
 
                 captureButton
             }
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    // 点页面任意空白 / 其他区域都收起展开的左滑行
+                    NotificationCenter.default.post(name: .collapseSwipeRows, object: nil)
+                }
+            )
             .toolbar(.hidden, for: .navigationBar)
             .onDisappear {
                 openRecordId = nil

@@ -70,6 +70,12 @@ struct TimelinePageView: View {
                 }
                 .scrollDisabled(rowSwipeActive)
             }
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    // 点页面任意空白 / 其他区域都收起展开的左滑行
+                    NotificationCenter.default.post(name: .collapseSwipeRows, object: nil)
+                }
+            )
             .toolbar(.hidden, for: .navigationBar)
             .onChange(of: searchText) { _, _ in
                 // 搜索筛选掉展开中的行时先收起，避免筛选恢复后该行带着展开状态重新出现

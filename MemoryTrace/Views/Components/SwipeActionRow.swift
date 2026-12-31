@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+extension Notification.Name {
+    /// 收起所有展开中的左滑行（点击空白处、切换页签、切换清单时发送）
+    static let collapseSwipeRows = Notification.Name("MemoryTrace.collapseSwipeRows")
+}
+
 /// 左滑操作项：第一段左滑露出按钮后点击触发；展开状态下再向左滑一下，触发最右侧（数组最后一个）操作
 struct SwipeAction {
     let title: String
@@ -37,7 +42,6 @@ struct SwipeActionRow<Content: View>: View {
     private let actionSpacing: CGFloat = 8
     /// 第二段拖动超过这个距离（松手）就触发最右侧操作
     private let triggerDistance: CGFloat = 46
-    private let cornerRadius: CGFloat = 18
     /// 松手吸附用的弹簧，参考系统回弹手感
     private let snapAnimation: Animation = .spring(response: 0.42, dampingFraction: 0.82)
     private let settleAnimation: Animation = .spring(response: 0.52, dampingFraction: 0.88)
@@ -59,12 +63,11 @@ struct SwipeActionRow<Content: View>: View {
         min(max(-offset, 0), openDistance)
     }
 
-    /// 某个按钮的浮现进度：随着它从右侧逐渐露出，从 0 连续变到 1
-    private func appearProgress(for index: Int) -> CGFloat {
-        guard !actions.isEmpty, actionWidth > 0 else { return 0 }
+    /// 某个按钮是否已经开始露出（露出的宽度超过右侧占据的按钮后，再多 6pt 就触发浮现动画）
+    private func isRevealed(index: Int) -> Bool {
+        guard !actions.isEmpty else { return false }
         let rightInset = CGFloat(actions.count - 1 - index) * (actionWidth + actionSpacing)
-        let visibleSpan = max(revealedWidth - rightInset, 0)
-        return min(1, visibleSpan / actionWidth)
+        return revealedWidth > rightInset + 6
     }
 
     var body: some View {
@@ -92,7 +95,21 @@ struct SwipeActionRow<Content: View>: View {
             // 点击时不会被上层卡片的手势挡住
             HStack(spacing: actionSpacing) {
                 ForEach(actions.indices, id: \.self) { index in
-                    actionButton(actions[index], index: index)
+                    SwipeActionButton(
+                        action: actions[index],
+                        delay: Double((actions.count - 1) - index) * 0.055,
+                        isRevealed: isRevealed(index: index),
+                        width: actionWidth,
+                        height: max(rowHeight, 1)
+                    ) {
+                        guard !isDragging else { return }
+                        Haptics.impact(.light)
+                        openID = nil
+                        withAnimation(snapAnimation) {
+                            offset = 0
+                            actions[index].action()
+                        }
+                    }
                 }
             }
             .frame(width: totalActionsWidth, height: max(rowHeight, 1))
@@ -102,7 +119,7 @@ struct SwipeActionRow<Content: View>: View {
             .allowsHitTesting(offset <= -(openDistance - 1) && !isDragging)
             .zIndex(1)
         }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        // 不再用 clipShape 裁切整行：内容卡片整体向左移动，左边直接滑出屏幕外看不见的部分自然消失
         .background(
             RowPanObserver(
                 onBegan: beginDrag,
@@ -118,6 +135,13 @@ struct SwipeActionRow<Content: View>: View {
                 withAnimation(snapAnimation) {
                     offset = 0
                 }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .collapseSwipeRows)) { _ in
+            // 只收起已经展开的行，避免其他行在拖动过程中把 openID 清掉
+            guard !isDragging else { return }
+            if openID == rowId || offset != 0 {
+                closeRow()
             }
         }
         .onDisappear {
@@ -261,20 +285,22 @@ struct SwipeActionRow<Content: View>: View {
             }
         }
     }
+}
 
-    // MARK: - 下层操作按钮
+/// 单个左滑操作按钮：露出后从略小、偏右下的位置带弹性浮现；
+/// 用独立入场动画而不是只靠露出比例，快速左滑时也能清楚看到每个按钮逐个冒出。
+private struct SwipeActionButton: View {
+    let action: SwipeAction
+    let delay: Double
+    let isRevealed: Bool
+    let width: CGFloat
+    let height: CGFloat
+    let onTap: () -> Void
 
-    private func actionButton(_ action: SwipeAction, index: Int) -> some View {
-        let progress = appearProgress(for: index)
-        return Button {
-            guard !isDragging else { return }
-            Haptics.impact(.light)
-            openID = nil
-            withAnimation(snapAnimation) {
-                offset = 0
-                action.action()
-            }
-        } label: {
+    @State private var appeared = false
+
+    var body: some View {
+        Button(action: onTap) {
             VStack(spacing: 5) {
                 Image(systemName: action.systemImage)
                     .font(.system(size: 16, weight: .semibold))
@@ -283,16 +309,29 @@ struct SwipeActionRow<Content: View>: View {
                     .lineLimit(1)
             }
             .foregroundStyle(action.tint)
-            .frame(width: actionWidth, height: max(rowHeight, 1))
+            .frame(width: width, height: max(height, 1))
             .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            // 浮现动效：随着按钮露出，从略小、略低的位置渐显放大到位
-            .scaleEffect(0.88 + 0.12 * progress)
-            .offset(y: (1 - progress) * 5)
-            .opacity(Double(progress))
+            .scaleEffect(appeared ? 1 : 0.8)
+            .offset(x: appeared ? 0 : 14, y: appeared ? 0 : 6)
+            .opacity(appeared ? 1 : 0)
         }
         .buttonStyle(SwipeActionPressStyle())
         .accessibilityLabel(action.title)
+        .onAppear {
+            if isRevealed { appeared = true }
+        }
+        .onChange(of: isRevealed) { _, visible in
+            if visible {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.74).delay(delay)) {
+                    appeared = true
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    appeared = false
+                }
+            }
+        }
     }
 }
 
