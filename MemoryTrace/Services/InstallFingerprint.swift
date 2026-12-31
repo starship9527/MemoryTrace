@@ -44,7 +44,6 @@ struct InstallFingerprintSnapshot {
 /// - 容器 UUID 从路径中尽力解析，解析失败记为 nil，界面显示为「无法解析」；
 ///   任何对比结果都只用于展示，不会触发自动清理。
 enum InstallFingerprintStore {
-    private static let fileName = "memorytrace-install-fingerprint.json"
     private static let lock = NSLock()
     private static var cachedSnapshot: InstallFingerprintSnapshot?
 
@@ -57,12 +56,7 @@ enum InstallFingerprintStore {
     }
 
     private static var storageURL: URL {
-        let fm = FileManager.default
-        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        if !fm.fileExists(atPath: base.path) {
-            try? fm.createDirectory(at: base, withIntermediateDirectories: true)
-        }
-        return base.appendingPathComponent(fileName)
+        StorePaths.fingerprintFileURL
     }
 
     /// App 启动时调用：读取上次指纹、与本次安装环境比较、保存本次指纹。只用于诊断，不做任何数据清理。

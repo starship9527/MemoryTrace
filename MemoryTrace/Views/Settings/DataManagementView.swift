@@ -112,6 +112,12 @@ struct DataManagementView: View {
                     "版本 / Build",
                     value: "\(InstallFingerprintStore.currentVersion) (\(InstallFingerprintStore.currentBuild))"
                 )
+                diagnosticRow(
+                    "数据库路径",
+                    value: modelContext.container.configurations.first?.url.path ?? "未知"
+                )
+                diagnosticRow("当前签名 App Groups", value: AppEntitlements.diagnosticText())
+                diagnosticRow("旧库迁移（本次启动）", value: StoreMigrator.lastOutcome.diagnosticText)
                 if let snapshot = InstallFingerprintStore.latestSnapshot() {
                     diagnosticRow(
                         "本次启动记录",
@@ -164,7 +170,7 @@ struct DataManagementView: View {
             } header: {
                 Text("存储与安装诊断")
             } footer: {
-                Text("安装指纹与容器 UUID 仅用于诊断展示，帮助在真机上核实覆盖安装 / 重装时的实际行为；App 不会仅凭这些信息自动删除任何数据。")
+                Text("安装指纹与容器 UUID 仅用于诊断展示，帮助在真机上核实覆盖安装 / 重装时的实际行为；App 不会仅凭这些信息自动删除任何数据。数据库路径用于确认 SwiftData 实际使用的容器：正常情况下应在 App 沙盒的 Library/Application Support 下；若显示在 Containers/Shared/AppGroup 下，说明第三方签名注入了 App Groups。")
             }
         }
         .navigationTitle("数据管理")
@@ -299,7 +305,7 @@ struct AboutView: View {
 
     private var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "6"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "7"
         return "\(version) (\(build))"
     }
 
