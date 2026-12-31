@@ -16,7 +16,7 @@ enum ConfirmationSource: String, Codable {
 final class Confirmation {
     var id: UUID = UUID()
     var title: String = ""
-    /// 照片文件名，原图保存在 Documents/Photos/ 下
+    /// 照片文件名，原图保存在 Library/Application Support/Photos/ 下
     var photoFileName: String = ""
     var capturedAt: Date = Date()
     /// 用字符串存来源，避免 SwiftData 谓词对枚举支持不一致

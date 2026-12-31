@@ -31,7 +31,7 @@ enum BackupService {
         var errorDescription: String? {
             switch self {
             case .fileNotFound: return "找不到所选的备份文件"
-            case .unsupportedFile: return "请选择 .zip 备份文件（或旧版备份文件夹）"
+            case .unsupportedFile: return "所选文件不是有效的 .zip 备份，请选择由本 App 导出的 .zip 备份文件"
             case .invalidStructure(let reason): return "备份结构不完整：\(reason)"
             case .unsupportedVersion(let version): return "不支持的备份版本：\(version)"
             case .invalidManifest(let reason): return "备份校验信息无效：\(reason)"

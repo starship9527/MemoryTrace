@@ -8,10 +8,10 @@ struct DataManagementView: View {
     @Query(sort: \Confirmation.capturedAt, order: .reverse) private var allConfirmations: [Confirmation]
 
     @State private var alertInfo: AlertInfo?
-    @State private var exportURL: URL?
-    @State private var showExportSheet = false
+    @State private var exportItem: ExportResult?
     @State private var showImporter = false
     @State private var pendingRestoreURL: URL?
+    @State private var pendingRestoreAccess = false
     @State private var showRestoreConfirm = false
     @State private var showWipeConfirm = false
     @State private var showCleanupMissingConfirm = false
@@ -34,14 +34,6 @@ struct DataManagementView: View {
                 } label: {
                     Label("从备份恢复", systemImage: "arrow.down.doc")
                 }
-                .confirmationDialog(
-                    "恢复备份会覆盖当前全部数据，确定继续？",
-                    isPresented: $showRestoreConfirm,
-                    titleVisibility: .visible
-                ) {
-                    Button("恢复并覆盖", role: .destructive) { performRestore() }
-                    Button("取消", role: .cancel) { pendingRestoreURL = nil }
-                }
 
                 Button(role: .destructive) {
                     showWipeConfirm = true
@@ -61,7 +53,7 @@ struct DataManagementView: View {
             } header: {
                 Text("数据管理")
             } footer: {
-                Text("导出内容为单个 ZIP 文件（manifest.json + records.json + Photos 全部照片原图），可通过隔空投送或「存储到文件」保存。恢复时选择该 ZIP 文件即可，同时兼容旧版备份文件夹；恢复会覆盖当前全部数据，请谨慎操作。")
+                Text("导出内容为单个 ZIP 文件（manifest.json + records.json + Photos 全部照片原图），可通过隔空投送或「存储到文件」保存。恢复时在系统文件选择器中直接选这个 .zip 文件；恢复会覆盖当前全部数据，请谨慎操作。")
             }
 
             Section {
@@ -142,16 +134,8 @@ struct DataManagementView: View {
                         .foregroundStyle(.secondary)
                 }
                 diagnosticRow("照片缺失记录", value: "\(missingRecords.count) 条")
-                diagnosticRow("新位置照片数", value: "\(PhotoStore.primaryPhotoCount) 张")
-                diagnosticRow("旧位置待迁移照片数", value: "\(PhotoStore.legacyPhotoCount) 张")
-                if let report = PhotoStore.lastMigrationReport, !report.failedFileNames.isEmpty {
-                    diagnosticRow(
-                        "上次迁移失败",
-                        value: "\(report.failedFileNames.count) 个（原始文件已保留在旧目录）"
-                    )
-                }
-                diagnosticRow("新照片目录", value: PhotoStore.supportDirectory.path)
-                diagnosticRow("旧照片目录（兼容）", value: PhotoStore.legacyDirectory.path)
+                diagnosticRow("照片文件数", value: "\(PhotoStore.primaryPhotoCount) 张")
+                diagnosticRow("照片目录", value: PhotoStore.supportDirectory.path)
             } header: {
                 Text("存储与安装诊断")
             } footer: {
@@ -167,22 +151,43 @@ struct DataManagementView: View {
                 dismissButton: .default(Text("好"))
             )
         }
-        .sheet(isPresented: $showExportSheet) {
-            ExportSheet(url: exportURL)
+        .sheet(item: $exportItem) { item in
+            ExportSheet(url: item.url)
                 .presentationDetents([.medium])
+        }
+        .confirmationDialog(
+            "恢复备份会覆盖当前全部数据，确定继续？",
+            isPresented: $showRestoreConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("恢复并覆盖", role: .destructive) { performRestore() }
+            Button("取消", role: .cancel) { releasePendingRestore() }
+        } message: {
+            Text("将用所选备份文件中的记录与照片替换当前全部数据；如果恢复失败，原有数据会保留。")
         }
         .fileImporter(
             isPresented: $showImporter,
-            allowedContentTypes: [.zip, .folder],
+            // 不使用 [.zip, .folder]：同时允许文件夹时系统文件选择器会进入目录选择模式，
+            // 导致 ZIP 变灰无法选中。这里放宽为任意文件，选完后再由 BackupService 严格校验 ZIP 结构与内容。
+            allowedContentTypes: [.data],
             allowsMultipleSelection: false
         ) { result in
             switch result {
             case .success(let urls):
                 if let url = urls.first {
+                    // 文件选择器返回后立刻取得安全访问权限，避免关闭选择器后选中的文件无法读取
+                    releasePendingRestore()
+                    pendingRestoreAccess = url.startAccessingSecurityScopedResource()
                     pendingRestoreURL = url
-                    showRestoreConfirm = true
+                    // 等文件选择器完全收起后再弹二次确认，避免与选择器关闭动画冲突导致弹窗不显示
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        if pendingRestoreURL != nil {
+                            showRestoreConfirm = true
+                        }
+                    }
                 }
             case .failure(let error):
+                if (error as? CocoaError)?.code == .userCancelled { return }
                 alertInfo = AlertInfo(title: "无法读取备份", message: error.localizedDescription)
             }
         }
@@ -191,22 +196,24 @@ struct DataManagementView: View {
     private func exportData() {
         do {
             let url = try BackupService.exportBackup(context: modelContext)
-            exportURL = url
-            showExportSheet = true
+            // 使用 item 绑定，确保每次导出都带着已生成的 URL 重新创建分享页
+            exportItem = ExportResult(url: url)
         } catch {
             alertInfo = AlertInfo(title: "导出失败", message: error.localizedDescription)
         }
     }
 
+    private func releasePendingRestore() {
+        if let url = pendingRestoreURL, pendingRestoreAccess {
+            url.stopAccessingSecurityScopedResource()
+        }
+        pendingRestoreURL = nil
+        pendingRestoreAccess = false
+    }
+
     private func performRestore() {
         guard let url = pendingRestoreURL else { return }
-        pendingRestoreURL = nil
-        let started = url.startAccessingSecurityScopedResource()
-        defer {
-            if started {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
+        defer { releasePendingRestore() }
         do {
             let count = try BackupService.importBackup(from: url, context: modelContext)
             Haptics.success()
@@ -289,7 +296,7 @@ struct AboutView: View {
 
     private var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "5"
         return "\(version) (\(build))"
     }
 
@@ -306,9 +313,15 @@ struct AboutView: View {
     }
 }
 
+/// 导出结果，供 sheet(item:) 使用，保证分享页拿到最新的 ZIP 地址
+private struct ExportResult: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 /// 导出完成后的分享面板
 struct ExportSheet: View {
-    let url: URL?
+    let url: URL
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppSettings.accentColorKey) private var accentHex = ThemePalette.defaultAccentHex
 
@@ -321,25 +334,23 @@ struct ExportSheet: View {
                 Text("备份已生成")
                     .font(.title3.weight(.semibold))
 
-                if let url {
-                    Text(url.lastPathComponent)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 24)
-
-                    ShareLink(item: url) {
-                        Label("分享或存储备份 ZIP", systemImage: "square.and.arrow.up")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    // 导出面板属于内容层：用普通实心强调按钮，不用玻璃
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(Color(hex: accentHex))
+                Text(url.lastPathComponent)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .padding(.horizontal, 24)
+
+                ShareLink(item: url) {
+                    Label("分享或存储备份 ZIP", systemImage: "square.and.arrow.up")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
                 }
+                // 导出面板属于内容层：用普通实心强调按钮，不用玻璃
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .tint(Color(hex: accentHex))
+                .padding(.horizontal, 24)
 
                 Text("ZIP 内包含 manifest.json、records.json 与 Photos 全部照片原图，可通过隔空投送、微信或「存储到文件」保存。恢复时请在 App 内选择这个 .zip 文件。")
                     .font(.footnote)
