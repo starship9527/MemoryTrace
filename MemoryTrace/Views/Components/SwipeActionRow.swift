@@ -27,6 +27,9 @@ struct SwipeActionRow<Content: View>: View {
     let actions: [SwipeAction]
     /// 开始 / 结束横向拖动时回调，页面可据此临时关闭纵向滚动
     var onDraggingChange: ((Bool) -> Void)? = nil
+    /// 列表内容距屏幕左右边缘的留白（列表统一为 20）：最右侧操作按钮向右延伸到屏幕边缘，
+    /// 去掉按钮外侧的灰色页边距；按钮内容区域宽度不变
+    var edgeBleed: CGFloat = 20
     @ViewBuilder var content: () -> Content
 
     @State private var offset: CGFloat = 0
@@ -95,12 +98,14 @@ struct SwipeActionRow<Content: View>: View {
             // 点击时不会被上层卡片的手势挡住
             HStack(spacing: actionSpacing) {
                 ForEach(actions.indices, id: \.self) { index in
+                    let isRightmost = index == actions.count - 1
                     SwipeActionButton(
                         action: actions[index],
                         delay: Double((actions.count - 1) - index) * 0.055,
                         isRevealed: isRevealed(index: index),
-                        width: actionWidth,
-                        height: max(rowHeight, 1)
+                        width: actionWidth + (isRightmost ? edgeBleed : 0),
+                        height: max(rowHeight, 1),
+                        extendTrailing: isRightmost
                     ) {
                         guard !isDragging else { return }
                         Haptics.impact(.light)
@@ -112,8 +117,9 @@ struct SwipeActionRow<Content: View>: View {
                     }
                 }
             }
-            .frame(width: totalActionsWidth, height: max(rowHeight, 1))
-            .frame(width: max(-offset, 1), height: max(rowHeight, 1), alignment: .trailing)
+            .frame(width: totalActionsWidth + edgeBleed, height: max(rowHeight, 1))
+            .frame(width: max(-offset, 1) + edgeBleed, height: max(rowHeight, 1), alignment: .trailing)
+            .offset(x: edgeBleed)
             .clipped()
             .opacity(offset < -0.5 ? 1 : 0)
             .allowsHitTesting(offset <= -(openDistance - 1) && !isDragging)
@@ -296,9 +302,13 @@ private struct SwipeActionButton: View {
     let isRevealed: Bool
     let width: CGFloat
     let height: CGFloat
+    /// 最右侧按钮贴到屏幕边缘的那一侧不做圆角，避免露出灰色页边
+    let extendTrailing: Bool
     let onTap: () -> Void
 
     @State private var appeared = false
+    private var fillColor: Color { Color(.secondarySystemGroupedBackground) }
+    private var cornerRadius: CGFloat { 16 }
 
     var body: some View {
         Button(action: onTap) {
@@ -311,8 +321,22 @@ private struct SwipeActionButton: View {
             }
             .foregroundStyle(action.tint)
             .frame(width: width, height: max(height, 1))
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background {
+                if extendTrailing {
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: cornerRadius,
+                        bottomLeadingRadius: cornerRadius,
+                        bottomTrailingRadius: 0,
+                        topTrailingRadius: 0,
+                        style: .continuous
+                    )
+                    .fill(fillColor)
+                } else {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(fillColor)
+                }
+            }
+            .contentShape(Rectangle())
             .scaleEffect(appeared ? 1 : 0.8)
             .offset(x: appeared ? 0 : 14, y: appeared ? 0 : 6)
             .opacity(appeared ? 1 : 0)

@@ -105,21 +105,24 @@ struct MonthCalendarView: View {
             Haptics.impact(.light)
             selectedDate = calendar.startOfDay(for: day)
         } label: {
-            VStack(spacing: 2) {
-                Text("\(dayNumber)")
-                    .font(.subheadline.weight(isSelected || isToday ? .bold : .regular).monospacedDigit())
-                    .foregroundStyle(isSelected ? Color.white : (isToday ? accent : Color.primary))
+            VStack(spacing: 1) {
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .fill(accent)
+                            .frame(width: 34, height: 34)
+                    }
+                    Text("\(dayNumber)")
+                        .font(.subheadline.weight(isSelected || isToday ? .bold : .regular).monospacedDigit())
+                        .foregroundStyle(isSelected ? Color.white : (isToday ? accent : Color.primary))
+                }
+                .frame(width: 34, height: 34)
                 Circle()
-                    .fill(hasMark ? (isSelected ? Color.white : accent) : Color.clear)
+                    .fill(hasMark ? accent : Color.clear)
                     .frame(width: 5, height: 5)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 42)
-            .background(
-                Circle()
-                    .fill(isSelected ? accent : Color.clear)
-                    .frame(width: 38, height: 38)
-            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -11,7 +11,6 @@ struct DataManagementView: View {
     @State private var showDocumentPicker = false
     @State private var pendingRestoreURL: URL?
     @State private var pendingRestoreAccess = false
-    @State private var showRestoreConfirm = false
     @State private var showWipeConfirm = false
     @State private var showCleanupMissingConfirm = false
 
@@ -32,31 +31,6 @@ struct DataManagementView: View {
                     showDocumentPicker = true
                 } label: {
                     Label("从备份恢复", systemImage: "arrow.down.doc")
-                }
-                .sheet(
-                    isPresented: $showDocumentPicker,
-                    onDismiss: {
-                        // 文件选择器收起后，如果已选到文件，稍等再弹覆盖确认，避免弹窗被关闭动画吞掉
-                        guard pendingRestoreURL != nil else { return }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            if pendingRestoreURL != nil {
-                                showRestoreConfirm = true
-                            }
-                        }
-                    }
-                ) {
-                    ZipDocumentPicker(
-                        onPicked: { url in
-                            releasePendingRestore()
-                            pendingRestoreAccess = url.startAccessingSecurityScopedResource()
-                            pendingRestoreURL = url
-                            showDocumentPicker = false
-                        },
-                        onCancel: {
-                            showDocumentPicker = false
-                        }
-                    )
-                    .ignoresSafeArea()
                 }
 
                 Button(role: .destructive) {
@@ -107,6 +81,26 @@ struct DataManagementView: View {
         }
         .navigationTitle("数据管理")
         .navigationBarTitleDisplayMode(.inline)
+        .background {
+            // 隐藏的文件选择器宿主：由当前页面直接模态弹出系统选择器
+            ZipDocumentPicker(
+                isPresented: $showDocumentPicker,
+                onPicked: { url in
+                    releasePendingRestore()
+                    pendingRestoreAccess = url.startAccessingSecurityScopedResource()
+                    pendingRestoreURL = url
+                },
+                onCancel: { }
+            )
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+            .allowsHitTesting(false)
+        }
+        .overlay {
+            if let url = pendingRestoreURL {
+                restoreConfirmOverlay(url: url)
+            }
+        }
         .alert(item: $alertInfo) { info in
             Alert(
                 title: Text(info.title),
@@ -118,20 +112,63 @@ struct DataManagementView: View {
             ExportSheet(url: item.url)
                 .presentationDetents([.medium])
         }
-        .confirmationDialog(
-            "恢复备份会覆盖当前全部数据，确定继续？",
-            isPresented: $showRestoreConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("恢复并覆盖", role: .destructive) { performRestore() }
-            Button("取消", role: .cancel) { releasePendingRestore() }
-        } message: {
-            if let url = pendingRestoreURL {
+    }
+
+    /// 选完备份后的覆盖确认：直接用页面内浮层展示，不依赖系统弹窗/对话框的弹出时机，
+    /// 避免从文件选择器返回后确认框被关闭动画吞掉、看起来“没反应”
+    private func restoreConfirmOverlay(url: URL) -> some View {
+        ZStack {
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+                .onTapGesture { releasePendingRestore() }
+
+            VStack(spacing: 14) {
+                Image(systemName: "arrow.down.doc.fill")
+                    .font(.system(size: 34, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text("恢复备份会覆盖当前全部数据，确定继续？")
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
                 Text("将用「\(url.lastPathComponent)」中的记录与照片替换当前全部数据；如果恢复失败，原有数据会保留。")
-            } else {
-                Text("将用所选备份文件中的记录与照片替换当前全部数据；如果恢复失败，原有数据会保留。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 12) {
+                    Button {
+                        releasePendingRestore()
+                    } label: {
+                        Text("取消")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+
+                    Button {
+                        performRestore()
+                    } label: {
+                        Text("恢复并覆盖")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(.red)
+                    .controlSize(.large)
+                }
+                .padding(.top, 4)
             }
+            .padding(22)
+            .frame(maxWidth: 360)
+            .background(
+                Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+            )
+            .padding(.horizontal, 28)
         }
+        .transition(.opacity)
     }
 
     private func exportData() {
