@@ -104,8 +104,7 @@ struct SwipeActionRow<Content: View>: View {
                         delay: Double((actions.count - 1) - index) * 0.055,
                         isRevealed: isRevealed(index: index),
                         width: actionWidth + (isRightmost ? edgeBleed : 0),
-                        height: max(rowHeight, 1),
-                        extendTrailing: isRightmost
+                        height: max(rowHeight, 1)
                     ) {
                         guard !isDragging else { return }
                         Haptics.impact(.light)
@@ -302,8 +301,6 @@ private struct SwipeActionButton: View {
     let isRevealed: Bool
     let width: CGFloat
     let height: CGFloat
-    /// 最右侧按钮贴到屏幕边缘的那一侧不做圆角，避免露出灰色页边
-    let extendTrailing: Bool
     let onTap: () -> Void
 
     @State private var appeared = false
@@ -321,22 +318,11 @@ private struct SwipeActionButton: View {
             }
             .foregroundStyle(action.tint)
             .frame(width: width, height: max(height, 1))
-            .background {
-                if extendTrailing {
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: cornerRadius,
-                        bottomLeadingRadius: cornerRadius,
-                        bottomTrailingRadius: 0,
-                        topTrailingRadius: 0,
-                        style: .continuous
-                    )
-                    .fill(fillColor)
-                } else {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(fillColor)
-                }
-            }
-            .contentShape(Rectangle())
+            .background(
+                fillColor,
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .scaleEffect(appeared ? 1 : 0.8)
             .offset(x: appeared ? 0 : 14, y: appeared ? 0 : 6)
             .opacity(appeared ? 1 : 0)

@@ -5,7 +5,7 @@
 - 最低系统：iOS 26.0（使用 iOS 26 的 Liquid Glass 原生接口）
 - 纯系统框架：SwiftUI + SwiftData + AVFoundation，无任何第三方依赖
 - Bundle ID：`local.memorytrace`
-- 当前版本：1.1 (10)
+- 当前版本：1.1 (11)
 
 ## 主要功能
 
