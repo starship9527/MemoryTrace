@@ -287,9 +287,9 @@ enum BackupService {
         let extracted = fm.temporaryDirectory.appendingPathComponent("memorytrace-import-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: extracted) }
         try fm.createDirectory(at: extracted, withIntermediateDirectories: true)
-        try ZipArchive.extract(zipURL, to: extracted)
+        let report = try ZipArchive.extract(zipURL, to: extracted)
 
-        let root = try locateBackupRoot(in: extracted)
+        let root = try locateBackupRoot(in: extracted, report: report)
         let manifestURL = root.appendingPathComponent(manifestFileName)
         let recordsURL = root.appendingPathComponent(recordsFileName)
         let legacyURL = root.appendingPathComponent(legacyFileName)
@@ -546,7 +546,7 @@ enum BackupService {
 
     /// 定位解压后的备份根目录：允许文件直接在 ZIP 根目录、包在任意层级的文件夹里
     /// （部分压缩工具会保存完整路径或多包几层；不再限制层数），按目录层级从浅到深查找
-    private static func locateBackupRoot(in extracted: URL) throws -> URL {
+    private static func locateBackupRoot(in extracted: URL, report: ZipArchive.ExtractionReport) throws -> URL {
         let fm = FileManager.default
         let primaryMarkers = [manifestFileName, legacyFileName]
         let secondaryMarkers = [recordsFileName]
@@ -578,19 +578,13 @@ enum BackupService {
         if let root = ordered.first(where: { contains($0, primaryMarkers) }) { return root }
         if let root = ordered.first(where: { contains($0, secondaryMarkers) }) { return root }
 
-        throw BackupError.invalidStructure(
-            "ZIP 中没有找到备份文件（manifest.json / records.json / backup.json）。\(describeExtractedContents(of: extracted))"
-        )
-    }
-
-    /// 出错时列出压缩包里实际包含的文件，方便定位问题（最多展示 8 项）
-    private static func describeExtractedContents(of root: URL) -> String {
-        let fm = FileManager.default
+        // 搜集已解压出来的文件路径（报告里的只是部分，实际以目录扫描为准）
+        let fm2 = FileManager.default
         var names: [String] = []
         var total = 0
-        let rootPath = root.standardizedFileURL.path
-        if let enumerator = fm.enumerator(
-            at: root,
+        let rootPath = extracted.standardizedFileURL.path
+        if let enumerator = fm2.enumerator(
+            at: extracted,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) {
@@ -605,9 +599,21 @@ enum BackupService {
                 }
             }
         }
-        guard total > 0 else { return "压缩包内没有可读取的文件。" }
-        let more = total > names.count ? " 等共 \(total) 个文件" : ""
-        return "压缩包内包含：\(names.joined(separator: "、"))\(more)。"
+        var detail: String
+        if total > 0 {
+            let more = total > names.count ? " 等共 \(total) 个文件" : ""
+            detail = "压缩包内包含：\(names.joined(separator: "、"))\(more)。"
+        } else {
+            detail = "压缩包共 \(report.totalEntries) 个条目，没有可读取的文件"
+            if report.skippedReasons.isEmpty {
+                detail += "。"
+            } else {
+                detail += "，已跳过：\(report.skippedReasons.joined(separator: "；"))。"
+            }
+        }
+        throw BackupError.invalidStructure(
+            "ZIP 中没有找到备份文件（manifest.json / records.json / backup.json）。\(detail)"
+        )
     }
 
     private static func looksLikeZip(_ url: URL) -> Bool {

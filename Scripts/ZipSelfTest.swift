@@ -80,10 +80,14 @@ struct ZipSelfTest {
         try makeStoreZip(
             at: weirdZip,
             entries: [
-                ("C:\\Users\\me\\记忆回溯备份\\manifest.json", manifest2),
-                ("C:\\Users\\me\\记忆回溯备份\\Photos\\abc.jpg", photo2),
-                ("./extra/./note.txt", Data("ok".utf8)),
-                ("/var/mobile/backup/readme.txt", Data("abs".utf8))
+                ("C:\\Users\\me\\记忆回溯备份\\manifest.json", manifest2, 20, 0),
+                ("C:\\Users\\me\\记忆回溯备份\\Photos\\abc.jpg", photo2, 20, 0),
+                ("./extra/./note.txt", Data("ok".utf8), 20, 0),
+                ("/var/mobile/backup/readme.txt", Data("abs".utf8), 20, 0),
+                // Unix 只写权限位、不写 S_IFREG 类型的普通文件
+                ("perm-only.txt", Data("perm".utf8), 0x0314, 0x01A4 << 16),
+                // 误带 DOS 目录位但实际有内容的普通文件
+                ("dirbit.txt", Data("dirbit".utf8), 20, 0x10)
             ]
         )
         let out3 = base.appendingPathComponent("out3", isDirectory: true)
@@ -100,6 +104,14 @@ struct ZipSelfTest {
               findFile(named: "readme.txt", under: out3) != nil else {
             throw NSError(domain: "ZipSelfTest", code: 9, userInfo: [NSLocalizedDescriptionKey: "./ 或绝对路径条目未解压"])
         }
+        guard let permFile = findFile(named: "perm-only.txt", under: out3),
+              try Data(contentsOf: permFile) == Data("perm".utf8) else {
+            throw NSError(domain: "ZipSelfTest", code: 10, userInfo: [NSLocalizedDescriptionKey: "仅含权限位的普通文件被误跳过"])
+        }
+        guard let dirBitFile = findFile(named: "dirbit.txt", under: out3),
+              try Data(contentsOf: dirBitFile) == Data("dirbit".utf8) else {
+            throw NSError(domain: "ZipSelfTest", code: 11, userInfo: [NSLocalizedDescriptionKey: "带目录位但有内容的文件被误跳过"])
+        }
     }
 
     static func findFile(named name: String, under root: URL) -> URL? {
@@ -115,12 +127,12 @@ struct ZipSelfTest {
     }
 
     /// 用 STORE 方式写一个最小 ZIP（仅用于构造非标准条目名做测试）
-    static func makeStoreZip(at url: URL, entries: [(String, Data)]) throws {
+    static func makeStoreZip(at url: URL, entries: [(String, Data, UInt16, UInt32)]) throws {
         func le16(_ v: UInt16) -> Data { Data([UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)]) }
         func le32(_ v: UInt32) -> Data { Data([UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]) }
         var out = Data()
         var central = Data()
-        for (name, content) in entries {
+        for (name, content, versionMadeBy, externalAttrs) in entries {
             let nameData = Data(name.utf8)
             let crc = ZipArchive.crc32(data: content)
             let size = UInt32(content.count)
@@ -128,11 +140,11 @@ struct ZipSelfTest {
             out.append(le32(0x04034b50)); out.append(le16(20)); out.append(le16(0x0800)); out.append(le16(0))
             out.append(le16(0)); out.append(le16(0)); out.append(le32(crc)); out.append(le32(size)); out.append(le32(size))
             out.append(le16(UInt16(nameData.count))); out.append(le16(0)); out.append(nameData); out.append(content)
-            central.append(le32(0x02014b50)); central.append(le16(20)); central.append(le16(20)); central.append(le16(0x0800))
+            central.append(le32(0x02014b50)); central.append(le16(versionMadeBy)); central.append(le16(20)); central.append(le16(0x0800))
             central.append(le16(0)); central.append(le16(0)); central.append(le16(0)); central.append(le32(crc))
             central.append(le32(size)); central.append(le32(size)); central.append(le16(UInt16(nameData.count)))
             central.append(le16(0)); central.append(le16(0)); central.append(le16(0)); central.append(le16(0))
-            central.append(le32(0)); central.append(le32(offset)); central.append(nameData)
+            central.append(le32(externalAttrs)); central.append(le32(offset)); central.append(nameData)
         }
         let cdOffset = UInt32(out.count)
         out.append(central)

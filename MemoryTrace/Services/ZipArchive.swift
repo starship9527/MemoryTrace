@@ -39,6 +39,13 @@ enum ZipArchive {
         }
     }
 
+    /// 解压结果统计，供上层在找不到备份文件时给出可排查的错误信息
+    struct ExtractionReport {
+        var totalEntries: Int
+        var extractedFiles: [String]
+        var skippedReasons: [String]
+    }
+
     private static let maxEntryCount = 10_000
     private static let maxEntrySize: UInt64 = 512 * 1024 * 1024
     private static let maxTotalSize: UInt64 = 4 * 1024 * 1024 * 1024
@@ -175,7 +182,8 @@ enum ZipArchive {
     // MARK: - 读取 / 解压
 
     /// 安全解压到空的临时目录：拒绝绝对路径、`..`、反斜杠、符号链接、重复条目、加密条目与超限内容
-    static func extract(_ zipURL: URL, to destination: URL) throws {
+    @discardableResult
+    static func extract(_ zipURL: URL, to destination: URL) throws -> ExtractionReport {
         let fm = FileManager.default
         let data = try Data(contentsOf: zipURL, options: [.mappedIfSafe])
         guard data.count >= 22 else {
@@ -230,11 +238,32 @@ enum ZipArchive {
         var totalUncompressed: UInt64 = 0
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         let destinationPath = destination.standardizedFileURL.path
+        let cdEnd = cdOffset + cdSize
+        let declaredEntries = Int(totalEntries)
+        var report = ExtractionReport(totalEntries: declaredEntries, extractedFiles: [], skippedReasons: [])
+        var processed = 0
+        func noteSkip(_ reason: String, _ name: String) {
+            if report.skippedReasons.count < 16 {
+                report.skippedReasons.append("\(reason)：\(name.isEmpty ? "（空文件名）" : name)")
+            }
+        }
 
-        for _ in 0..<Int(totalEntries) {
-            guard cursor + 46 <= cdOffset + cdSize, (readLE32(data, cursor) ?? 0) == 0x02014b50 else {
+        // 个别压缩工具会写错中央目录条目数（例如写 0）；此时一直解析到中央目录结束
+        while processed < declaredEntries || (declaredEntries == 0 && cursor < cdEnd) {
+            if cursor >= cdEnd {
+                if declaredEntries > 0 {
+                    throw ZipError.invalidArchive("中央目录条目损坏")
+                }
+                break
+            }
+            guard processed < maxEntryCount else {
+                throw ZipError.tooManyEntries
+            }
+            guard cursor + 46 <= cdEnd, (readLE32(data, cursor) ?? 0) == 0x02014b50 else {
+                if declaredEntries == 0 { break }
                 throw ZipError.invalidArchive("中央目录条目损坏")
             }
+            processed += 1
             guard let versionMadeBy = readLE16(data, cursor + 4),
                   let flags = readLE16(data, cursor + 8),
                   let method = readLE16(data, cursor + 10),
@@ -263,33 +292,45 @@ enum ZipArchive {
                 ?? ""
             cursor = next
 
-            let isDirectory = rawName.hasSuffix("/") || (externalAttrs & 0x10) != 0
+            let unixType = (externalAttrs >> 16) & 0xF000
+            let isUnixFile = versionMadeBy >> 8 == 3
+            let endsWithSlash = rawName.hasSuffix("/")
+            // 有些压缩工具会给普通文件也写上 DOS 目录位；因此只有「名字以 / 结尾」
+            // 或「Unix 目录类型」或「标记目录且内容为 0」时才当作目录
+            let markedDirectory = (externalAttrs & 0x10) != 0 || (isUnixFile && unixType == 0x4000)
+            let isDirectory = endsWithSlash || (markedDirectory && uncompSize32 == 0)
+
             // 不安全的条目直接跳过、绝不写入磁盘（防路径穿越）；常见压缩工具附加的
             // `./` 前缀、反斜杠分隔、`__MACOSX`、`._xxx`、`.DS_Store` 等会被规范化或忽略，
             // 不再因为一个无关条目导致整个备份无法恢复
             guard let components = sanitizedPathComponents(rawName, isDirectory: isDirectory) else {
+                noteSkip("路径不安全", rawName)
                 continue
             }
             guard !isIrrelevantSystemEntry(components) else {
+                noteSkip("系统附带文件", rawName)
                 continue
             }
             let relativePath = components.joined(separator: "/")
             if isDirectory {
                 // 目录不用单独创建，写文件时会自动建父目录；跳过目录条目可兼容重复目录项的压缩工具
+                noteSkip("目录", rawName)
                 continue
             }
 
-            // 加密条目、符号链接等无法安全还原的条目直接跳过，后续校验会给出缺失提示
+            // 加密条目无法安全还原：跳过，后续校验会给出缺失提示
             if flags & 0x0001 != 0 {
+                noteSkip("加密条目", rawName)
                 continue
             }
-            // 拒绝符号链接（Unix 模式位）与其它特殊文件类型
-            let unixType = (externalAttrs >> 16) & 0xF000
-            if versionMadeBy >> 8 == 3, unixType != 0, unixType != 0x8000 {
+            // 只拒绝明确的符号链接 / 设备等特殊类型；仅带权限位（类型位为 0）的普通文件放行
+            if isUnixFile, unixType != 0, unixType != 0x8000, unixType != 0x4000 {
+                noteSkip("特殊文件类型", rawName)
                 continue
             }
             // 重复条目保留第一份，不让压缩工具附加的重复项中断整个恢复
             guard !seenPaths.contains(relativePath) else {
+                noteSkip("重复条目", rawName)
                 continue
             }
             seenPaths.insert(relativePath)
@@ -298,6 +339,7 @@ enum ZipArchive {
             let targetPath = target.standardizedFileURL.path
             guard targetPath.hasPrefix(destinationPath + "/") else {
                 // 规范化后仍不在解压目录内：跳过，绝不写入
+                noteSkip("路径越界", rawName)
                 continue
             }
 
@@ -346,7 +388,12 @@ enum ZipArchive {
             }
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try content.write(to: target, options: .atomic)
+            if report.extractedFiles.count < 32 {
+                report.extractedFiles.append(relativePath)
+            }
         }
+        report.totalEntries = processed
+        return report
     }
 
     // MARK: - 校验辅助
