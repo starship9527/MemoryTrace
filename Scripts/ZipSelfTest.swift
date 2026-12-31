@@ -112,6 +112,36 @@ struct ZipSelfTest {
               try Data(contentsOf: dirBitFile) == Data("dirbit".utf8) else {
             throw NSError(domain: "ZipSelfTest", code: 11, userInfo: [NSLocalizedDescriptionKey: "带目录位但有内容的文件被误跳过"])
         }
+
+        try testExplicitEntries(base: base)
+    }
+
+    static func testExplicitEntries(base: URL) throws {
+        let fm = FileManager.default
+        let w = base.appendingPathComponent("explicit-src", isDirectory: true)
+        try fm.createDirectory(at: w, withIntermediateDirectories: true)
+        let manifestData = Data("{\"explicit\":true}".utf8)
+        let photoData = Data((0..<3333).map { UInt8(($0 * 29 + 3) % 251) })
+        let manifestFile = w.appendingPathComponent("manifest.json")
+        let photoFile = w.appendingPathComponent("photo.jpg")
+        try manifestData.write(to: manifestFile)
+        try photoData.write(to: photoFile)
+        let zipURL = base.appendingPathComponent("explicit.zip")
+        try ZipArchive.createZip(entries: [
+            ZipArchive.WriteEntry(path: "Photos/abc.jpg", url: photoFile),
+            ZipArchive.WriteEntry(path: "manifest.json", url: manifestFile)
+        ], to: zipURL)
+        // 目标目录 URL 故意带尾斜杠，验证不会因路径写法差异被判成“路径越界”
+        let out = URL(fileURLWithPath: base.appendingPathComponent("explicit-out").path + "/", isDirectory: true)
+        let report = try ZipArchive.extract(zipURL, to: out)
+        guard report.extractedFiles.count == 2,
+              try Data(contentsOf: out.appendingPathComponent("manifest.json")) == manifestData,
+              try Data(contentsOf: out.appendingPathComponent("Photos/abc.jpg")) == photoData else {
+            throw NSError(domain: "ZipSelfTest", code: 12, userInfo: [NSLocalizedDescriptionKey: "显式条目 ZIP 往返失败"])
+        }
+        guard report.totalEntries == 2, report.skippedReasons.isEmpty else {
+            throw NSError(domain: "ZipSelfTest", code: 13, userInfo: [NSLocalizedDescriptionKey: "显式条目 ZIP 出现意外跳过"])
+        }
     }
 
     static func findFile(named name: String, under root: URL) -> URL? {

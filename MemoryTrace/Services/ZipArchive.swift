@@ -3,7 +3,8 @@ import Compression
 
 /// 极简 ZIP 读写：无第三方依赖，仅使用系统 Foundation + Compression。
 /// - 写入：STORE（不压缩，照片本身已是 JPEG），标准 ZIP 结构，所有 ZIP 工具和 iOS「文件」均可解压；
-/// - 读取：支持 STORE 与 DEFLATE，带 CRC32 校验，严格拒绝路径穿越、符号链接、加密条目、ZIP64、多磁盘。
+/// - 读取：支持 STORE 与 DEFLATE，带 CRC32 校验，跳过不安全的条目，兼容常见压缩工具写出的
+///   盘符路径 / 绝对路径 / 反斜杠 / `./` / 系统附加文件 / 错误目录位 / 错误条目数。
 enum ZipArchive {
     enum ZipError: LocalizedError {
         case invalidArchive(String)
@@ -39,6 +40,13 @@ enum ZipArchive {
         }
     }
 
+    struct WriteEntry {
+        /// ZIP 内的相对路径，例如 manifest.json、Photos/xxx.jpg
+        let path: String
+        /// 磁盘上的源文件
+        let url: URL
+    }
+
     /// 解压结果统计，供上层在找不到备份文件时给出可排查的错误信息
     struct ExtractionReport {
         var totalEntries: Int
@@ -53,36 +61,24 @@ enum ZipArchive {
 
     // MARK: - 写入
 
-    /// 把目录下的所有普通文件打成一个标准 ZIP（文件位于压缩包根目录下，使用相对路径）
-    static func createZip(fromDirectory root: URL, to destination: URL) throws {
+    /// 按显式文件列表打成一个标准 ZIP。导出备份使用这个入口，不依赖目录遍历，路径与条目完全确定。
+    static func createZip(entries: [WriteEntry], to destination: URL) throws {
         let fm = FileManager.default
-        let rootPath = root.standardizedFileURL.path
-        guard let enumerator = fm.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            throw ZipError.writeFailed("无法读取导出目录")
+        var normalized: [(path: String, url: URL)] = []
+        for entry in entries {
+            guard let path = normalizedZipPath(entry.path) else {
+                throw ZipError.writeFailed("文件名无效：\(entry.path)")
+            }
+            normalized.append((path, entry.url))
         }
-
-        var files: [(url: URL, path: String)] = []
-        for case let url as URL in enumerator {
-            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
-            let fullPath = url.standardizedFileURL.path
-            guard fullPath.hasPrefix(rootPath + "/") else { continue }
-            let relative = String(fullPath.dropFirst(rootPath.count + 1))
-            guard !relative.isEmpty, !relative.contains("\\") else { continue }
-            files.append((url, relative))
-        }
-        files.sort { $0.path < $1.path }
-        guard files.count <= maxEntryCount, files.count <= Int(UInt16.max) else {
+        normalized.sort { $0.path < $1.path }
+        guard normalized.count <= maxEntryCount, normalized.count <= Int(UInt16.max) else {
             throw ZipError.tooManyEntries
         }
 
         var totalSize: UInt64 = 0
-        for file in files {
-            let attributes = (try? fm.attributesOfItem(atPath: file.url.path)) ?? [:]
+        for entry in normalized {
+            let attributes = (try? fm.attributesOfItem(atPath: entry.url.path)) ?? [:]
             let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
             totalSize += size
         }
@@ -103,14 +99,14 @@ enum ZipArchive {
         var offset: UInt64 = 0
         var centralDirectory = Data()
 
-        for file in files {
-            let nameData = Data(file.path.utf8)
+        for entry in normalized {
+            let nameData = Data(entry.path.utf8)
             guard nameData.count <= Int(UInt16.max) else {
                 throw ZipError.writeFailed("文件名过长")
             }
-            let (crc, size) = try crc32AndSize(of: file.url)
+            let (crc, size) = try crc32AndSize(of: entry.url)
             guard size <= UInt64(UInt32.max) else {
-                throw ZipError.entryTooLarge(file.path)
+                throw ZipError.entryTooLarge(entry.path)
             }
             let localOffset = offset
 
@@ -130,7 +126,7 @@ enum ZipArchive {
             try output.write(contentsOf: localHeader)
             offset += UInt64(localHeader.count)
 
-            let input = try FileHandle(forReadingFrom: file.url)
+            let input = try FileHandle(forReadingFrom: entry.url)
             defer { try? input.close() }
             while true {
                 let chunk = try input.read(upToCount: 256 * 1024) ?? Data()
@@ -171,17 +167,54 @@ enum ZipArchive {
         end.appendLE32(0x06054b50)
         end.appendLE16(0)                           // disk number
         end.appendLE16(0)                           // disk with central directory
-        end.appendLE16(UInt16(files.count))
-        end.appendLE16(UInt16(files.count))
+        end.appendLE16(UInt16(normalized.count))
+        end.appendLE16(UInt16(normalized.count))
         end.appendLE32(UInt32(centralDirectory.count))
         end.appendLE32(cdOffset)
         end.appendLE16(0)                           // comment length
         try output.write(contentsOf: end)
     }
 
+    /// 把目录下的所有普通文件打成一个标准 ZIP（文件位于压缩包根目录下，使用相对路径）
+    static func createZip(fromDirectory root: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            throw ZipError.writeFailed("无法读取导出目录")
+        }
+        let rootComponents = root.standardizedFileURL.pathComponents
+        var entries: [WriteEntry] = []
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
+            let fullComponents = url.standardizedFileURL.pathComponents
+            guard fullComponents.count > rootComponents.count,
+                  Array(fullComponents.prefix(rootComponents.count)) == rootComponents else { continue }
+            let relative = fullComponents.dropFirst(rootComponents.count).joined(separator: "/")
+            guard normalizedZipPath(relative) != nil else { continue }
+            entries.append(WriteEntry(path: relative, url: url))
+        }
+        try createZip(entries: entries, to: destination)
+    }
+
     // MARK: - 读取 / 解压
 
-    /// 安全解压到空的临时目录：拒绝绝对路径、`..`、反斜杠、符号链接、重复条目、加密条目与超限内容
+    private struct CentralEntry {
+        let rawName: String
+        let versionMadeBy: UInt16
+        let flags: UInt16
+        let method: UInt16
+        let crc: UInt32
+        let compSize: UInt32
+        let uncompSize: UInt32
+        let localOffset: UInt32
+        let externalAttrs: UInt32
+    }
+
+    /// 安全解压到空的临时目录：只写入位于目标目录内的普通文件，跳过不安全的条目
     @discardableResult
     static func extract(_ zipURL: URL, to destination: URL) throws -> ExtractionReport {
         let fm = FileManager.default
@@ -229,80 +262,90 @@ enum ZipArchive {
         }
         let cdOffset = Int(cdOffset32)
         let cdSize = Int(cdSize32)
-        guard cdOffset >= 0, cdSize >= 0, cdOffset + cdSize <= eocd else {
+        let cdEnd = cdOffset + cdSize
+        guard cdOffset >= 0, cdSize >= 0, cdEnd <= eocd else {
             throw ZipError.invalidArchive("中央目录位置无效")
         }
 
+        // 1. 先完整解析中央目录
+        var entries: [CentralEntry] = []
         var cursor = cdOffset
+        let declaredEntries = Int(totalEntries)
+        // 个别压缩工具会写错条目数（例如写 0）；此时解析到中央目录结束为止
+        while entries.count < declaredEntries || (declaredEntries == 0 && cursor < cdEnd) {
+            if cursor >= cdEnd {
+                if declaredEntries > 0 { throw ZipError.invalidArchive("中央目录条目损坏") }
+                break
+            }
+            guard entries.count < maxEntryCount else { throw ZipError.tooManyEntries }
+            guard cursor + 46 <= cdEnd, (readLE32(data, cursor) ?? 0) == 0x02014b50 else {
+                if declaredEntries == 0 { break }
+                throw ZipError.invalidArchive("中央目录条目损坏")
+            }
+            guard let versionMadeBy = readLE16(data, cursor + 4),
+                  let flags = readLE16(data, cursor + 8),
+                  let method = readLE16(data, cursor + 10),
+                  let crc = readLE32(data, cursor + 16),
+                  let compSize = readLE32(data, cursor + 20),
+                  let uncompSize = readLE32(data, cursor + 24),
+                  let nameLength = readLE16(data, cursor + 28),
+                  let extraLength = readLE16(data, cursor + 30),
+                  let commentLength = readLE16(data, cursor + 32),
+                  let externalAttrs = readLE32(data, cursor + 38),
+                  let localOffset = readLE32(data, cursor + 42) else {
+                throw ZipError.invalidArchive("中央目录字段不完整")
+            }
+            guard compSize != 0xFFFF_FFFF, uncompSize != 0xFFFF_FFFF, localOffset != 0xFFFF_FFFF else {
+                throw ZipError.invalidArchive("暂不支持 ZIP64 格式")
+            }
+            let nameStart = cursor + 46
+            let next = nameStart + Int(nameLength) + Int(extraLength) + Int(commentLength)
+            guard next <= cdEnd else {
+                throw ZipError.invalidArchive("条目标识越界")
+            }
+            let nameData = data.subdata(in: nameStart..<(nameStart + Int(nameLength)))
+            let rawName = String(data: nameData, encoding: .utf8)
+                ?? String(data: nameData, encoding: .isoLatin1)
+                ?? ""
+            entries.append(CentralEntry(
+                rawName: rawName,
+                versionMadeBy: versionMadeBy,
+                flags: flags,
+                method: method,
+                crc: crc,
+                compSize: compSize,
+                uncompSize: uncompSize,
+                localOffset: localOffset,
+                externalAttrs: externalAttrs
+            ))
+            cursor = next
+        }
+
+        // 2. 逐条解压写入
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        let baseURL = destination.standardizedFileURL
+        let destComponents = baseURL.pathComponents
+        var report = ExtractionReport(totalEntries: entries.count, extractedFiles: [], skippedReasons: [])
         var seenPaths = Set<String>()
         var totalUncompressed: UInt64 = 0
-        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
-        let destinationPath = destination.standardizedFileURL.path
-        let cdEnd = cdOffset + cdSize
-        let declaredEntries = Int(totalEntries)
-        var report = ExtractionReport(totalEntries: declaredEntries, extractedFiles: [], skippedReasons: [])
-        var processed = 0
         func noteSkip(_ reason: String, _ name: String) {
             if report.skippedReasons.count < 16 {
                 report.skippedReasons.append("\(reason)：\(name.isEmpty ? "（空文件名）" : name)")
             }
         }
 
-        // 个别压缩工具会写错中央目录条目数（例如写 0）；此时一直解析到中央目录结束
-        while processed < declaredEntries || (declaredEntries == 0 && cursor < cdEnd) {
-            if cursor >= cdEnd {
-                if declaredEntries > 0 {
-                    throw ZipError.invalidArchive("中央目录条目损坏")
-                }
-                break
-            }
-            guard processed < maxEntryCount else {
-                throw ZipError.tooManyEntries
-            }
-            guard cursor + 46 <= cdEnd, (readLE32(data, cursor) ?? 0) == 0x02014b50 else {
-                if declaredEntries == 0 { break }
-                throw ZipError.invalidArchive("中央目录条目损坏")
-            }
-            processed += 1
-            guard let versionMadeBy = readLE16(data, cursor + 4),
-                  let flags = readLE16(data, cursor + 8),
-                  let method = readLE16(data, cursor + 10),
-                  let crc = readLE32(data, cursor + 16),
-                  let compSize32 = readLE32(data, cursor + 20),
-                  let uncompSize32 = readLE32(data, cursor + 24),
-                  let nameLength = readLE16(data, cursor + 28),
-                  let extraLength = readLE16(data, cursor + 30),
-                  let commentLength = readLE16(data, cursor + 32),
-                  let externalAttrs = readLE32(data, cursor + 38),
-                  let localOffset32 = readLE32(data, cursor + 42) else {
-                throw ZipError.invalidArchive("中央目录字段不完整")
-            }
-            guard compSize32 != 0xFFFF_FFFF, uncompSize32 != 0xFFFF_FFFF, localOffset32 != 0xFFFF_FFFF else {
-                throw ZipError.invalidArchive("暂不支持 ZIP64 格式")
-            }
-            let nameStart = cursor + 46
-            let next = nameStart + Int(nameLength) + Int(extraLength) + Int(commentLength)
-            guard next <= cdOffset + cdSize else {
-                throw ZipError.invalidArchive("条目标识越界")
-            }
-            let nameData = data.subdata(in: nameStart..<(nameStart + Int(nameLength)))
-            // 个别压缩工具不写 UTF-8 标记，但内容仍是 UTF-8；极端情况下退回 Latin-1，避免直接失败
-            let rawName = String(data: nameData, encoding: .utf8)
-                ?? String(data: nameData, encoding: .isoLatin1)
-                ?? ""
-            cursor = next
-
-            let unixType = (externalAttrs >> 16) & 0xF000
-            let isUnixFile = versionMadeBy >> 8 == 3
+        for entry in entries {
+            let rawName = entry.rawName
+            let uncompressedSize = UInt64(entry.uncompSize)
+            let unixType = (entry.externalAttrs >> 16) & 0xF000
+            let isUnixFile = entry.versionMadeBy >> 8 == 3
             let endsWithSlash = rawName.hasSuffix("/")
-            // 有些压缩工具会给普通文件也写上 DOS 目录位；因此只有「名字以 / 结尾」
-            // 或「Unix 目录类型」或「标记目录且内容为 0」时才当作目录
-            let markedDirectory = (externalAttrs & 0x10) != 0 || (isUnixFile && unixType == 0x4000)
-            let isDirectory = endsWithSlash || (markedDirectory && uncompSize32 == 0)
+            let markedDirectory = (entry.externalAttrs & 0x10) != 0 || (isUnixFile && unixType == 0x4000)
+            // 只有「名字以 / 结尾」或「标记为目录且内容为 0」才算目录，避免把带目录位的普通文件误跳过
+            let isDirectory = endsWithSlash || (markedDirectory && uncompressedSize == 0)
 
-            // 不安全的条目直接跳过、绝不写入磁盘（防路径穿越）；常见压缩工具附加的
-            // `./` 前缀、反斜杠分隔、`__MACOSX`、`._xxx`、`.DS_Store` 等会被规范化或忽略，
-            // 不再因为一个无关条目导致整个备份无法恢复
+            // 不安全的条目直接跳过、绝不写入磁盘（防路径穿越）；
+            // `./`、反斜杠、盘符、绝对路径等无害写法会被规范化，系统附带文件直接忽略
             guard let components = sanitizedPathComponents(rawName, isDirectory: isDirectory) else {
                 noteSkip("路径不安全", rawName)
                 continue
@@ -311,15 +354,11 @@ enum ZipArchive {
                 noteSkip("系统附带文件", rawName)
                 continue
             }
-            let relativePath = components.joined(separator: "/")
             if isDirectory {
-                // 目录不用单独创建，写文件时会自动建父目录；跳过目录条目可兼容重复目录项的压缩工具
                 noteSkip("目录", rawName)
                 continue
             }
-
-            // 加密条目无法安全还原：跳过，后续校验会给出缺失提示
-            if flags & 0x0001 != 0 {
+            if entry.flags & 0x0001 != 0 {
                 noteSkip("加密条目", rawName)
                 continue
             }
@@ -328,23 +367,21 @@ enum ZipArchive {
                 noteSkip("特殊文件类型", rawName)
                 continue
             }
-            // 重复条目保留第一份，不让压缩工具附加的重复项中断整个恢复
+            let relativePath = components.joined(separator: "/")
             guard !seenPaths.contains(relativePath) else {
                 noteSkip("重复条目", rawName)
                 continue
             }
-            seenPaths.insert(relativePath)
-
-            let target = destination.appendingPathComponent(relativePath)
-            let targetPath = target.standardizedFileURL.path
-            guard targetPath.hasPrefix(destinationPath + "/") else {
-                // 规范化后仍不在解压目录内：跳过，绝不写入
+            let target = baseURL.appendingPathComponent(relativePath)
+            // 用路径分量比较是否位于解压目录内（不用字符串前缀，避免尾斜杠/符号链接导致的误判）
+            let targetComponents = target.standardizedFileURL.pathComponents
+            guard targetComponents.count == destComponents.count + components.count,
+                  Array(targetComponents.prefix(destComponents.count)) == destComponents else {
                 noteSkip("路径越界", rawName)
                 continue
             }
+            seenPaths.insert(relativePath)
 
-            let compressedSize = UInt64(compSize32)
-            let uncompressedSize = UInt64(uncompSize32)
             guard uncompressedSize <= maxEntrySize else {
                 throw ZipError.entryTooLarge(relativePath)
             }
@@ -354,15 +391,15 @@ enum ZipArchive {
             }
 
             // 定位并校验本地文件头
-            let localOffset = Int(localOffset32)
+            let compressedSize = UInt64(entry.compSize)
+            let localOffset = Int(entry.localOffset)
             guard localOffset >= 0, localOffset + 30 <= data.count,
                   (readLE32(data, localOffset) ?? 0) == 0x04034b50,
                   let localNameLength = readLE16(data, localOffset + 26),
                   let localExtraLength = readLE16(data, localOffset + 28) else {
                 throw ZipError.invalidArchive("本地文件头损坏：\(relativePath)")
             }
-            let localNameStart = localOffset + 30
-            let dataStart64 = UInt64(localNameStart) + UInt64(localNameLength) + UInt64(localExtraLength)
+            let dataStart64 = UInt64(localOffset + 30) + UInt64(localNameLength) + UInt64(localExtraLength)
             guard dataStart64 <= UInt64(data.count),
                   compressedSize <= UInt64(data.count) - dataStart64 else {
                 throw ZipError.invalidArchive("文件数据越界：\(relativePath)")
@@ -372,7 +409,7 @@ enum ZipArchive {
             let compressed = data.subdata(in: dataStart..<dataEnd)
 
             let content: Data
-            switch method {
+            switch entry.method {
             case 0:
                 guard compressedSize == uncompressedSize else {
                     throw ZipError.invalidArchive("未压缩条目大小不一致：\(relativePath)")
@@ -381,9 +418,9 @@ enum ZipArchive {
             case 8:
                 content = try inflate(compressed, uncompressedSize: Int(uncompressedSize), name: relativePath)
             default:
-                throw ZipError.unsupportedCompression(method)
+                throw ZipError.unsupportedCompression(entry.method)
             }
-            guard crc32(seed: 0, data: content) == crc else {
+            guard crc32(seed: 0, data: content) == entry.crc else {
                 throw ZipError.crcMismatch(relativePath)
             }
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -392,18 +429,25 @@ enum ZipArchive {
                 report.extractedFiles.append(relativePath)
             }
         }
-        report.totalEntries = processed
         return report
     }
 
     // MARK: - 校验辅助
 
-    /// 规范化条目路径：允许 `./` 前缀、重复斜杠、Windows 反斜杠；遇到 `..`、绝对路径、
-    /// 盘符冒号、空字节等不安全内容返回 nil（调用方直接跳过，不会写入磁盘）
-    private static func sanitizedPathComponents(_ rawName: String, isDirectory: Bool) -> [String]? {
-        guard !rawName.isEmpty, !rawName.contains("\0") else {
-            return nil
+    /// 写入 ZIP 时的路径校验：必须是干净的相对路径
+    private static func normalizedZipPath(_ path: String) -> String? {
+        guard !path.isEmpty, !path.contains("\\"), !path.contains("\0") else { return nil }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !parts.isEmpty else { return nil }
+        for part in parts {
+            if part.isEmpty || part == "." || part == ".." { return nil }
         }
+        return parts.joined(separator: "/")
+    }
+
+    /// 规范化条目路径：允许 `./` 前缀、重复斜杠、Windows 反斜杠、盘符前缀；遇到 `..` 或空字节返回 nil
+    private static func sanitizedPathComponents(_ rawName: String, isDirectory: Bool) -> [String]? {
+        guard !rawName.isEmpty, !rawName.contains("\0") else { return nil }
         var unified = rawName.replacingOccurrences(of: "\\", with: "/")
         // 去掉 Windows 盘符前缀（如 C:/、D:/）
         if unified.count >= 2 {
@@ -412,7 +456,6 @@ enum ZipArchive {
                 unified.removeFirst(2)
             }
         }
-        // 去掉开头的 `/`（部分压缩工具会写入绝对路径风格）；后续仍会校验目标必须位于解压目录内
         let trimmedLeading = String(unified.drop(while: { $0 == "/" }))
         let stripped = isDirectory && trimmedLeading.hasSuffix("/")
             ? String(trimmedLeading.dropLast())
@@ -422,8 +465,7 @@ enum ZipArchive {
         for part in parts {
             if part.isEmpty || part == "." { continue }
             if part == ".." { return nil }
-            // 冒号不是路径分隔符，文件名中的冒号替换成下划线，避免被文件系统拒绝；
-            // 不能因此丢弃整个条目（有些压缩工具会把完整盘符路径写进条目名）
+            // 冒号不是路径分隔符，文件名中的冒号替换为下划线，避免被文件系统拒绝
             let safe = part.replacingOccurrences(of: ":", with: "_")
             if !safe.isEmpty { result.append(safe) }
         }

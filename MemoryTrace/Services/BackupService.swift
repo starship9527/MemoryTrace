@@ -206,6 +206,7 @@ enum BackupService {
 
         var photoEntries: [BackupPhotoEntry] = []
         var missingPhotos: [String] = []
+        var zipEntries: [ZipArchive.WriteEntry] = []
         var handled = Set<String>()
         for confirmation in backup.confirmations {
             let name = confirmation.photoFileName
@@ -226,6 +227,7 @@ enum BackupService {
             let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
             let hash = try sha256Hex(of: destination)
             photoEntries.append(BackupPhotoEntry(name: name, byteSize: size, sha256: hash))
+            zipEntries.append(ZipArchive.WriteEntry(path: "\(photosFolderName)/\(name)", url: destination))
         }
         photoEntries.sort { $0.name < $1.name }
         missingPhotos.sort()
@@ -251,14 +253,18 @@ enum BackupService {
             missingPhotos: missingPhotos
         )
         let manifestData = try encoder.encode(manifest)
-        try manifestData.write(to: root.appendingPathComponent(manifestFileName), options: .atomic)
+        let manifestURL = root.appendingPathComponent(manifestFileName)
+        try manifestData.write(to: manifestURL, options: .atomic)
 
         let stamp = Fmt.fileStamp.string(from: Date())
         let zipURL = fm.temporaryDirectory.appendingPathComponent("记忆回溯备份-\(stamp).zip")
         if fm.fileExists(atPath: zipURL.path) {
             try? fm.removeItem(at: zipURL)
         }
-        try ZipArchive.createZip(fromDirectory: root, to: zipURL)
+        // 显式指定 ZIP 条目，不依赖目录遍历，确保 manifest / records / 照片一定被打包
+        zipEntries.append(ZipArchive.WriteEntry(path: manifestFileName, url: manifestURL))
+        zipEntries.append(ZipArchive.WriteEntry(path: recordsFileName, url: recordsURL))
+        try ZipArchive.createZip(entries: zipEntries, to: zipURL)
         return zipURL
     }
 
