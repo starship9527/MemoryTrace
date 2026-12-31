@@ -91,8 +91,8 @@ struct SwipeActionRow<Content: View>: View {
                         }
                 )
 
-            // 操作层放在最上层并裁切到当前露出的宽度：白色独立矩形按钮从右侧浮现，
-            // 点击时不会被上层卡片的手势挡住
+            // 操作层与内容卡片保持固定的 8pt 间距、随内容一起左移进入屏幕：
+            // 不再按露出宽度裁切，避免滑动过程中按钮内容被切掉、或被内容卡片的圆角灰边遮挡
             HStack(spacing: actionSpacing) {
                 ForEach(actions.indices, id: \.self) { index in
                     SwipeActionButton(
@@ -113,8 +113,8 @@ struct SwipeActionRow<Content: View>: View {
                 }
             }
             .frame(width: totalActionsWidth, height: max(rowHeight, 1))
-            .frame(width: max(-offset, 1), height: max(rowHeight, 1), alignment: .trailing)
-            .clipped()
+            // 完全展开时按钮组左边缘与内容卡片保持 8pt 间距；未展开时整组移到内容右侧并随内容同步进入屏幕
+            .offset(x: openDistance + offset)
             .opacity(offset < -0.5 ? 1 : 0)
             .allowsHitTesting(offset <= -(openDistance - 1) && !isDragging)
             .zIndex(1)
