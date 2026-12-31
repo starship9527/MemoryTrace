@@ -354,10 +354,17 @@ enum ZipArchive {
     /// 规范化条目路径：允许 `./` 前缀、重复斜杠、Windows 反斜杠；遇到 `..`、绝对路径、
     /// 盘符冒号、空字节等不安全内容返回 nil（调用方直接跳过，不会写入磁盘）
     private static func sanitizedPathComponents(_ rawName: String, isDirectory: Bool) -> [String]? {
-        guard !rawName.isEmpty, !rawName.contains("\0"), !rawName.contains(":") else {
+        guard !rawName.isEmpty, !rawName.contains("\0") else {
             return nil
         }
-        let unified = rawName.replacingOccurrences(of: "\\", with: "/")
+        var unified = rawName.replacingOccurrences(of: "\\", with: "/")
+        // 去掉 Windows 盘符前缀（如 C:/、D:/）
+        if unified.count >= 2 {
+            let chars = Array(unified.prefix(2))
+            if chars[1] == ":", chars[0].isLetter {
+                unified.removeFirst(2)
+            }
+        }
         // 去掉开头的 `/`（部分压缩工具会写入绝对路径风格）；后续仍会校验目标必须位于解压目录内
         let trimmedLeading = String(unified.drop(while: { $0 == "/" }))
         let stripped = isDirectory && trimmedLeading.hasSuffix("/")
@@ -368,7 +375,10 @@ enum ZipArchive {
         for part in parts {
             if part.isEmpty || part == "." { continue }
             if part == ".." { return nil }
-            result.append(part)
+            // 冒号不是路径分隔符，文件名中的冒号替换成下划线，避免被文件系统拒绝；
+            // 不能因此丢弃整个条目（有些压缩工具会把完整盘符路径写进条目名）
+            let safe = part.replacingOccurrences(of: ":", with: "_")
+            if !safe.isEmpty { result.append(safe) }
         }
         return result.isEmpty ? nil : result
     }

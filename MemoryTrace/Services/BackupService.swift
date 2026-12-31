@@ -544,37 +544,70 @@ enum BackupService {
         }
     }
 
-    /// 定位解压后的备份根目录：允许文件直接在 ZIP 根目录、包在唯一的顶层文件夹里，
-    /// 或在多层文件夹内部（某些压缩工具会多包一层）；找不到时返回 nil
+    /// 定位解压后的备份根目录：允许文件直接在 ZIP 根目录、包在任意层级的文件夹里
+    /// （部分压缩工具会保存完整路径或多包几层；不再限制层数），按目录层级从浅到深查找
     private static func locateBackupRoot(in extracted: URL) throws -> URL {
         let fm = FileManager.default
-        let markerNames = [manifestFileName, recordsFileName, legacyFileName]
-        func hasMarker(_ dir: URL) -> Bool {
-            markerNames.contains { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
+        let primaryMarkers = [manifestFileName, legacyFileName]
+        let secondaryMarkers = [recordsFileName]
+        func contains(_ dir: URL, _ names: [String]) -> Bool {
+            names.contains { fm.fileExists(atPath: dir.appendingPathComponent($0).path) }
         }
-        if hasMarker(extracted) { return extracted }
 
-        // 广度优先向下查找（最多 4 层），跳过 __MACOSX 与隐藏目录
-        var queue: [(url: URL, depth: Int)] = [(extracted, 0)]
-        while !queue.isEmpty {
-            let current = queue.removeFirst()
-            guard current.depth < 4 else { continue }
-            let children = (try? fm.contentsOfDirectory(
-                at: current.url,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            )) ?? []
-            let dirs = children.filter { url in
-                url.lastPathComponent != "__MACOSX"
-                    && ((try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true)
-            }
-            if hasMarker(current.url) { return current.url }
-            if let match = dirs.first(where: hasMarker) { return match }
-            for dir in dirs {
-                queue.append((dir, current.depth + 1))
+        var directories: [URL] = [extracted]
+        if let enumerator = fm.enumerator(
+            at: extracted,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let url as URL in enumerator {
+                if url.lastPathComponent == "__MACOSX" {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    directories.append(url)
+                }
             }
         }
-        throw BackupError.invalidStructure("ZIP 中没有找到备份文件（manifest.json / records.json）")
+        let ordered = directories.sorted {
+            let lhs = $0.standardizedFileURL.pathComponents.count
+            let rhs = $1.standardizedFileURL.pathComponents.count
+            return lhs == rhs ? $0.path < $1.path : lhs < rhs
+        }
+        if let root = ordered.first(where: { contains($0, primaryMarkers) }) { return root }
+        if let root = ordered.first(where: { contains($0, secondaryMarkers) }) { return root }
+
+        throw BackupError.invalidStructure(
+            "ZIP 中没有找到备份文件（manifest.json / records.json / backup.json）。\(describeExtractedContents(of: extracted))"
+        )
+    }
+
+    /// 出错时列出压缩包里实际包含的文件，方便定位问题（最多展示 8 项）
+    private static func describeExtractedContents(of root: URL) -> String {
+        let fm = FileManager.default
+        var names: [String] = []
+        var total = 0
+        let rootPath = root.standardizedFileURL.path
+        if let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let url as URL in enumerator {
+                let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
+                guard values?.isRegularFile == true else { continue }
+                total += 1
+                if names.count < 8 {
+                    let full = url.standardizedFileURL.path
+                    let relative = full.hasPrefix(rootPath + "/") ? String(full.dropFirst(rootPath.count + 1)) : full
+                    names.append(relative)
+                }
+            }
+        }
+        guard total > 0 else { return "压缩包内没有可读取的文件。" }
+        let more = total > names.count ? " 等共 \(total) 个文件" : ""
+        return "压缩包内包含：\(names.joined(separator: "、"))\(more)。"
     }
 
     private static func looksLikeZip(_ url: URL) -> Bool {
